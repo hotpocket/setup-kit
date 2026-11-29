@@ -556,6 +556,62 @@ cli verdict books "$CN" pass --sol=limit "Sol at its limit"
 assert "R37c. --sol=limit forwards and the log says Sol was skipped" '[[ "$(upsha)" == "$CN" ]] && grep -q "books.*${CN:0:9}.*Sol skipped (at its limit)" "$RLOG"'
 wcommit lib/small2.py; cli release; CN="$(hubsha)"; cli verdict books "$CN" pass --sol=task-42 "clean"
 assert "R37d. --sol=<task> forwards and the log names the Sol review" '[[ "$(upsha)" == "$CN" ]] && grep -q "books.*${CN:0:9}.*Sol task-42" "$RLOG"'
+# R38: a rule change Brandon already approved (Rule-change-approved trailer on the
+# rule commit) gets Sol as usual, but its non-security findings on rule-prose
+# paths go to the Rules lobby as notes, never a reject or a fix request.
+rcommit() { mkdir -p "$W/books/$(dirname "$1")"; echo "x$RANDOM" > "$W/books/$1"; git -C "$W/books" add "$1"; git -C "$W/books" commit -q -m "$2"; git -C "$W/books" rev-parse HEAD; }
+rpush() { git -C "$W/books" push -q "$ROOT/books.git" main >/dev/null 2>&1; }
+APPROVED=$'rules: tighten x\n\nRule-change-approved: link-from-the-worker'
+rcommit rules/x/SKILL.md "$APPROVED" >/dev/null; rpush; cli release; CN="$(hubsha)"
+assert "R38a. keys unset: no approved-rule paragraph" '! tail -1 "$TMP/t3x.calls" | grep -q "Approval claimed"'
+cli verdict books "$CN" pass --sol=task-43 "clean"
+echo 'git_hub_rule_prose="books=rules/*.md"' >> "$TMP/role/hub.conf"
+echo 'git_hub_rules_lobby=beast-vm:lobby-1' >> "$TMP/role/hub.conf"
+RA="$(rcommit rules/y/SKILL.md "$APPROVED")"; rcommit rules/y/run.sh "$APPROVED" >/dev/null; rpush; cli release; CN="$(hubsha)"
+assert "R38b. approved rule commit: paragraph names its sha, the .md file and the lobby, calls the trailer a claim to check with t3_thread_read, never prints its value or a non-.md file" \
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "Approval claimed" <<<"$B" && grep -q "${RA:0:9}" <<<"$B" && grep -q "rules/y/SKILL.md" <<<"$B" && grep -q "t3x send beast-vm:lobby-1" <<<"$B" && grep -q "never a fact" <<<"$B" && grep -q "t3_thread_read" <<<"$B" && grep -qF "opens with \"[From\" or \"Message from\"" <<<"$B" && grep -q "tell Fable" <<<"$B" && ! grep -q "link-from-the-worker" <<<"$B" && ! grep -q "rules/y/run.sh" <<<"$B"'
+cli verdict books "$CN" pass --sol=task-44 "clean"
+rcommit rules/z/SKILL.md "$APPROVED" >/dev/null; rcommit rules/z/SKILL.md "unapproved edit" >/dev/null; rcommit rules/w/SKILL.md "$APPROVED" >/dev/null; rpush
+cli release; CN="$(hubsha)"
+assert "R38c. a rule file an unapproved commit in the range also touches is reviewed normally" \
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "rules/w/SKILL.md" <<<"$B" && ! grep -q "rules/z/SKILL.md" <<<"$B"'
+cli verdict books "$CN" pass --sol=task-45 "clean"
+rcommit rules/v/SKILL.md "$APPROVED" >/dev/null; rcommit rules/v/SKILL.md "unapproved edit" >/dev/null; rpush; cli release; CN="$(hubsha)"
+assert "R38d. nothing left after the unapproved overlap: no paragraph" '! tail -1 "$TMP/t3x.calls" | grep -q "Approval claimed"'
+cli verdict books "$CN" pass --sol=task-46 "clean"
+git -C "$W/books" checkout -q -b rule-side; RM="$(rcommit rules/m/SKILL.md "$APPROVED")"
+git -C "$W/books" checkout -q main; rcommit lib/other.py "other work" >/dev/null
+git -C "$W/books" checkout -q rule-side; git -C "$W/books" merge -q --no-edit main
+git -C "$W/books" checkout -q main; git -C "$W/books" merge -q --ff-only rule-side; rpush; cli release; CN="$(hubsha)"
+assert "R38e. the real landing shape (rule branch merges main, then main fast-forwards): the approved file still gets the paragraph" \
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "${RM:0:9}" <<<"$B" && grep -q "findings on rules/m/SKILL.md: " <<<"$B"'
+cli verdict books "$CN" pass --sol=task-47 "clean"
+# the same rule file edited on both sides (two rule threads at once): a clean merge keeps the
+# paragraph; a conflict settled by taking one side drops live text, so it is reviewed normally
+seq 1 20 > "$W/books/rules/s/SKILL.md" 2>/dev/null || { mkdir -p "$W/books/rules/s"; seq 1 20 > "$W/books/rules/s/SKILL.md"; }
+git -C "$W/books" add rules/s/SKILL.md; git -C "$W/books" commit -q -m "rule file s" ; rpush; cli release; cli verdict books "$(hubsha)" pass --sol=task-48 "clean"
+git -C "$W/books" checkout -q -b rule-s; sed -i 's/^20$/twenty/' "$W/books/rules/s/SKILL.md"; git -C "$W/books" commit -qam "$APPROVED"; RS="$(git -C "$W/books" rev-parse HEAD)"
+git -C "$W/books" checkout -q main; sed -i 's/^1$/one/' "$W/books/rules/s/SKILL.md"; git -C "$W/books" commit -qam "other rule thread"; rpush; cli release; cli verdict books "$(hubsha)" pass --sol=task-49 "clean"
+git -C "$W/books" checkout -q rule-s; git -C "$W/books" merge -q --no-edit main; git -C "$W/books" checkout -q main; git -C "$W/books" merge -q --ff-only rule-s; rpush; cli release; CN="$(hubsha)"
+assert "R38f. a clean merge of the same rule file from both sides keeps the paragraph" \
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "${RS:0:9}" <<<"$B" && grep -q "findings on rules/s/SKILL.md: " <<<"$B"'
+cli verdict books "$CN" pass --sol=task-50 "clean"
+git -C "$W/books" checkout -q -b rule-t; sed -i 's/^10$/ten-rule/' "$W/books/rules/s/SKILL.md"; git -C "$W/books" commit -qam "$APPROVED"
+git -C "$W/books" checkout -q main; sed -i 's/^10$/ten-main/' "$W/books/rules/s/SKILL.md"; git -C "$W/books" commit -qam "other rule thread"; rpush; cli release; cli verdict books "$(hubsha)" pass --sol=task-51 "clean"
+git -C "$W/books" checkout -q rule-t; git -C "$W/books" merge -q --no-edit main >/dev/null 2>&1; git -C "$W/books" checkout -q --ours rules/s/SKILL.md; git -C "$W/books" add rules/s/SKILL.md; git -C "$W/books" commit -q --no-edit
+git -C "$W/books" checkout -q main; git -C "$W/books" merge -q --ff-only rule-t; rpush; cli release; CN="$(hubsha)"
+assert "R38g. a conflict settled by taking the rule side is reviewed normally" '! tail -1 "$TMP/t3x.calls" | grep -q "Approval claimed"'
+cli verdict books "$CN" pass --sol=task-52 "clean"
+# main retires a rule file while an approved branch edits it; the merge keeps the edit
+# (modify/delete): the file matches the rule side, but the conflict was settled by hand
+git -C "$W/books" checkout -q -b rule-u; sed -i 's/^3$/three/' "$W/books/rules/s/SKILL.md"; git -C "$W/books" commit -qam "$APPROVED"
+git -C "$W/books" checkout -q main; git -C "$W/books" rm -q rules/s/SKILL.md; git -C "$W/books" commit -qm "retire s"; rpush; cli release; cli verdict books "$(hubsha)" pass --sol=task-53 "clean"
+git -C "$W/books" checkout -q rule-u; git -C "$W/books" merge -q --no-edit main >/dev/null 2>&1; git -C "$W/books" add rules/s/SKILL.md; git -C "$W/books" commit -q --no-edit
+git -C "$W/books" checkout -q main; git -C "$W/books" merge -q --ff-only rule-u; rpush; cli release; CN="$(hubsha)"
+assert "R38h. a modify/delete conflict settled by keeping the rule file is reviewed normally, and the hub repo gets no temp objects" \
+  '! tail -1 "$TMP/t3x.calls" | grep -q "Approval claimed" && [[ -z "$(find "$ROOT/books.git/objects" -maxdepth 1 -name "tmp_objdir*")" ]]'
+cli verdict books "$CN" pass --sol=task-54 "clean"
+sed -i '/^git_hub_rule_prose=/d; /^git_hub_rules_lobby=/d' "$TMP/role/hub.conf"
 advance
 advance
 wcommit lib/rj.py; cli release; CJ="$(hubsha)"; cli verdict books "$CJ" reject "--sol=missing: gate failed"
