@@ -59,7 +59,6 @@ case "$op" in
     fi
     [[ -e "$STATE/enabled-${*: -1}" ]]; exit $? ;;
   is-active) [[ -e "$STATE/active-${*: -1}" ]]; exit $? ;;
-  is-failed) [[ -e "$STATE/failed-${*: -1}" ]]; exit $? ;;
   start) touch "$STATE/active-${*: -1}" ;;
   enable) touch "$STATE/enabled-${*: -1}" "$STATE/active-${*: -1}" ;;
   show)
