@@ -327,6 +327,9 @@ fi
 # A workstation is also a hub client when git_hub is set.
 hub_client_ensure || exit 1
 
+# Keep .configs (agent rules and skills) current from the hub (components/configs-autopull.md).
+source "$KIT_DIR/components/configs-autopull.sh"
+
 # The review box needs no local bare repos or hub system user.
 if [[ -n "$(conf_get git_hub_gate '')" ]]; then
   hub_gate_ensure

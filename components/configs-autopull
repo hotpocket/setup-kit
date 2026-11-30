@@ -1,0 +1,75 @@
+#!/bin/bash
+# configs-autopull <checkout>: fast-forward a .configs checkout from the hub's
+# master (components/configs-autopull.md). Run by configs-autopull.timer.
+#
+# exit 0: up to date, advanced, busy, or hub unreachable (retried next run)
+# exit 1: refused. Nothing changed; the failed unit is what the fleet
+#         dashboard and fleet-watch show. A human or the box's owner fixes it.
+#
+# Fast-forward only: never resets, stashes, rebases, checks out or pushes.
+set -uo pipefail
+BRANCH=master
+STALE_LOCK_MIN=10      # an index.lock older than this is a killed git, not a busy one
+HUB_SILENT_HOURS=24    # skipped fetches stay quiet until the last good one is this old
+
+say() { echo "configs-autopull: $*"; }
+refuse() { say "REFUSED: $* (nothing changed)"; exit 1; }
+
+HUB_URL="git-hub:.configs.git"
+TRACK="refs/remotes/origin/$BRANCH"
+on_branch() {
+  [[ "$(git symbolic-ref --quiet HEAD)" == "refs/heads/$BRANCH" ]] \
+    || refuse "on $(git symbolic-ref --quiet --short HEAD || echo 'a detached HEAD'), want $BRANCH"
+}
+
+repo="${1:?usage: configs-autopull <checkout>}"
+cd "$repo" 2>/dev/null || refuse "no checkout at $repo"
+gitdir="$(git rev-parse --absolute-git-dir 2>/dev/null)" || refuse "$repo is not a git checkout"
+[[ "$(git rev-parse --show-toplevel)" == "$(pwd -P)" ]] || refuse "$repo is inside another checkout, not its root"
+# Exactly one effective origin URL (after insteadOf), the hub alias. Never
+# print it: a URL can carry a password.
+[[ "$(git remote get-url --all origin 2>/dev/null)" == "$HUB_URL" ]] || refuse "origin must be exactly $HUB_URL"
+
+# One run at a time; the kernel drops the lock if a run is killed.
+exec 9<"$gitdir"
+flock -n 9 || { say "another run holds the lock; skipped"; exit 0; }
+
+if [[ -e "$gitdir/index.lock" ]]; then
+  [[ -n "$(find "$gitdir/index.lock" -mmin +"$STALE_LOCK_MIN" 2>/dev/null)" ]] \
+    && refuse "stale $gitdir/index.lock (a killed git?); inspect the checkout, then remove it"
+  say "index.lock present (git busy); skipped"; exit 0
+fi
+
+# Before the fetch, so an unreachable hub can't hide them. Local edits refuse
+# even when up to date: the live rules must match the hub. A run killed
+# mid-merge also lands here; it is fixed by hand, never guessed at.
+on_branch
+if ! git diff --quiet || ! git diff --cached --quiet; then
+  refuse "tracked files changed: $(git diff HEAD --name-only | head -5 | tr '\n' ' ')"
+fi
+
+# --refmap= : update only $TRACK, whatever remote.origin.fetch says.
+if ! GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+     timeout 120 git fetch --quiet --refmap= origin "+refs/heads/$BRANCH:$TRACK" 2>&1; then
+  # Git truncates FETCH_HEAD even on a failed fetch, so keep our own stamp.
+  [[ -n "$(find "$gitdir/configs-autopull.fetched" -mmin -$((HUB_SILENT_HOURS * 60)) 2>/dev/null)" ]] \
+    || refuse "no good fetch from the hub in ${HUB_SILENT_HOURS}h"
+  say "hub unreachable; skipped, retrying next run"; exit 0
+fi
+touch "$gitdir/configs-autopull.fetched"
+
+on_branch   # again: it could have changed during the fetch
+target="$(git rev-parse --verify --quiet "$TRACK^{commit}")" || refuse "no $TRACK after fetch"
+old="$(git rev-parse HEAD)"
+ahead="$(git rev-list --count "$target..HEAD")" || refuse "cannot compare HEAD with the hub"
+behind="$(git rev-list --count "HEAD..$target")" || refuse "cannot compare HEAD with the hub"
+if (( ahead && behind )); then
+  refuse "diverged: $ahead local, $behind hub commits; the local ones go to the hub through review"
+elif (( ahead )); then
+  refuse "$ahead local commit(s) not on the hub; push them through review"
+fi
+(( behind )) || { say "up to date at ${old:0:7}"; exit 0; }
+
+# --no-overwrite-ignore: an ignored local file (a *.local) is never replaced.
+out="$(git merge --ff-only --no-overwrite-ignore --quiet "$target" 2>&1)" || refuse "merge failed: $out"
+say "${old:0:7} -> $(git rev-parse --short HEAD) ($behind commit(s))"
