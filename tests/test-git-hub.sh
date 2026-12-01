@@ -544,6 +544,8 @@ advance
 wcommit lib/small.py; cli release; CN="$(hubsha)"
 assert "R37a. the brief has no size-based Sol skip: every review gets Sol, at limit only by saying so" \
   'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "Every release gets Sol, whatever its size" <<<"$B" && grep -q "reasoning high" <<<"$B" && grep -q "Only if Sol is at its usage limit" <<<"$B" && grep -q -- "--sol=" <<<"$B" && ! grep -qiE "judge it yourself|narrow" <<<"$B"'
+assert "R37a1. the brief gives Sol the severity bar and base REVIEW.md, requires Fable before pass, and sends only non-security leftovers and won't-fix lines as notes" \
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -qF "Security hard limit in \$GIT_HOME/.configs/.claude/CLAUDE.md" <<<"$B" && grep -qF "hardening that does not cross that Security limit" <<<"$B" && grep -qF "REVIEW.md only as it reads at step 2'"'"'s trusted base" <<<"$B" && grep -qF "never record a pass while a security finding lacks a Fable ruling" <<<"$B" && grep -qF "Fable'"'"'s won'"'"'t-fix lines: t3x send the worker thread for books one message with only those as notes, never as a fix request." <<<"$B"'
 assert "R37a2. the brief's SSO step gives a reason (sso --phone refuses without --for), naming repo and sha" \
   'B="$(tail -1 "$TMP/t3x.calls")"; grep -qF "sso --phone <the profile the deploy uses> --for \"deploy books ${CN:0:9} after release review\"" <<<"$B" && ! grep -qE "sso --phone landry( |\.|$)" <<<"$B"'
 assert "R37a3. the brief runs the gate on dev through dev-run, never on Beast, and never falls back to Beast" \
