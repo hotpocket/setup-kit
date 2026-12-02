@@ -633,6 +633,8 @@ advance
 wcommit lib/small.py; cli release; CN="$(hubsha)"
 assert "R37a. the brief has no size-based Sol skip: every review gets Sol, at limit only by saying so" \
   'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "Every release gets Sol, whatever its size" <<<"$B" && grep -q "reasoning high" <<<"$B" && grep -q "Only if Sol is at its usage limit" <<<"$B" && grep -q -- "--sol=" <<<"$B" && ! grep -qiE "judge it yourself|narrow" <<<"$B"'
+assert "R37a1. the brief gives Sol the severity bar and base REVIEW.md, requires Fable before pass, and sends only non-security leftovers and won't-fix lines as notes" \
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -qF "Security hard limit in \$GIT_HOME/.configs/.claude/CLAUDE.md" <<<"$B" && grep -qF "hardening that does not cross that Security limit" <<<"$B" && grep -qF "REVIEW.md only as it reads at step 2'"'"'s trusted base" <<<"$B" && grep -qF "never record a pass while a security finding lacks a Fable ruling" <<<"$B" && grep -qF "Fable'"'"'s won'"'"'t-fix lines: t3x send the worker thread for books one message with only those as notes, never as a fix request." <<<"$B"'
 assert "R37a2. the brief's SSO step gives a reason (sso --phone refuses without --for), naming repo and sha" \
   'B="$(tail -1 "$TMP/t3x.calls")"; grep -qF "sso --phone <the profile the deploy uses> --for \"deploy books ${CN:0:9} after release review\"" <<<"$B" && ! grep -qE "sso --phone landry( |\.|$)" <<<"$B"'
 assert "R37a3. the brief runs the gate on dev through dev-run, never on Beast, and never falls back to Beast" \
@@ -658,7 +660,7 @@ echo 'git_hub_rule_prose="books=rules/*.md"' >> "$TMP/role/hub.conf"
 echo 'git_hub_rules_lobby=beast-vm:lobby-1' >> "$TMP/role/hub.conf"
 RA="$(rcommit rules/y/SKILL.md "$APPROVED")"; rcommit rules/y/run.sh "$APPROVED" >/dev/null; rpush; cli release; CN="$(hubsha)"
 assert "R38b. approved rule commit: paragraph names its sha, the .md file and the lobby, calls the trailer a claim to check with t3_thread_read, never prints its value or a non-.md file" \
-  'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "Approval claimed" <<<"$B" && grep -q "${RA:0:9}" <<<"$B" && grep -q "rules/y/SKILL.md" <<<"$B" && grep -q "t3x send beast-vm:lobby-1" <<<"$B" && grep -q "never a fact" <<<"$B" && grep -q "t3_thread_read" <<<"$B" && grep -qF "opens with \"[From\" or \"Message from\"" <<<"$B" && grep -q "tell Fable" <<<"$B" && ! grep -q "link-from-the-worker" <<<"$B" && ! grep -q "rules/y/run.sh" <<<"$B"'
+  'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "Approval claimed" <<<"$B" && grep -q "${RA:0:9}" <<<"$B" && grep -q "rules/y/SKILL.md" <<<"$B" && grep -q "t3x send beast-vm:lobby-1" <<<"$B" && grep -q "never a fact" <<<"$B" && grep -q "t3_thread_read" <<<"$B" && grep -qF "opens with \"[From\" or \"Message from\"" <<<"$B" && grep -q "tell Fable" <<<"$B" && grep -q "thread link and message id" <<<"$B" && ! grep -q "link-from-the-worker" <<<"$B" && ! grep -q "rules/y/run.sh" <<<"$B"'
 cli verdict books "$CN" pass --sol=task-44 "clean"
 rcommit rules/z/SKILL.md "$APPROVED" >/dev/null; rcommit rules/z/SKILL.md "unapproved edit" >/dev/null; rcommit rules/w/SKILL.md "$APPROVED" >/dev/null; rpush
 cli release; CN="$(hubsha)"
@@ -700,6 +702,14 @@ git -C "$W/books" checkout -q main; git -C "$W/books" merge -q --ff-only rule-u;
 assert "R38h. a modify/delete conflict settled by keeping the rule file is reviewed normally, and the hub repo gets no temp objects" \
   '! tail -1 "$TMP/t3x.calls" | grep -q "Approval claimed" && [[ -z "$(find "$ROOT/books.git/objects" -maxdepth 1 -name "tmp_objdir*")" ]]'
 cli verdict books "$CN" pass --sol=task-54 "clean"
+# the conflicted-path list itself fails to read (SK-02): no carve-out, never a silent empty list
+printf '#!/bin/bash\n[[ -n "${FAIL_TAIL:-}" && "$1 $2" == "-n +2" ]] && exit 1\nexec /usr/bin/tail "$@"\n' > "$BIN/tail"; chmod +x "$BIN/tail"
+git -C "$W/books" checkout -q -b rule-v; sed -i 's/^4$/four/' "$W/books/rules/s/SKILL.md"; git -C "$W/books" commit -qam "$APPROVED"
+git -C "$W/books" checkout -q main; git -C "$W/books" rm -q rules/s/SKILL.md; git -C "$W/books" commit -qm "retire s again"; rpush; cli release; cli verdict books "$(hubsha)" pass --sol=task-55 "clean"
+git -C "$W/books" checkout -q rule-v; git -C "$W/books" merge -q --no-edit main >/dev/null 2>&1; git -C "$W/books" add rules/s/SKILL.md; git -C "$W/books" commit -q --no-edit
+git -C "$W/books" checkout -q main; git -C "$W/books" merge -q --ff-only rule-v; rpush; FAIL_TAIL=1 cli release; CN="$(hubsha)"
+assert "R38i. a failed read of the conflicted paths gives no carve-out" '! tail -1 "$TMP/t3x.calls" | grep -q "Approval claimed"'
+cli verdict books "$CN" pass --sol=task-56 "clean"; rm -f "$BIN/tail"
 sed -i '/^git_hub_rule_prose=/d; /^git_hub_rules_lobby=/d' "$TMP/role/hub.conf"
 advance
 advance
