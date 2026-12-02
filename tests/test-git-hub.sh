@@ -228,6 +228,19 @@ assert "H6j. a marked repo the hub user can't enter: [FAIL] names it, nonzero, t
   'grep -q "\[FAIL\].*\.extra\.git: cannot enter it" "$TMP/out" && (( h6j != 0 )) && ! cmp -s "$KIT_DIR/components/git-hub/update" "$ROOT/.hooks/update"'
 MODE=install run07
 rm -rf "$ROOT/.extra.git"
+# SK-2: a push in flight across the cutover (it passed its hook checks before the
+# guard) lands refs/released after the purge unless the cutover waits for it.
+git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover
+( exec -a git-receive-pack bash -c 'sleep 3; git --git-dir="$1" update-ref refs/released/main "$2"' _ "$ROOT/books.git" "$EVIL" ) &
+INFLIGHT=$!; sleep 0.5; GIT_HUB_CUTOVER_WAIT=1 MODE=install run07; skw=$?
+assert "SK2a. a push still running past the wait: [FAIL], nonzero, marker stays off" \
+  'grep -q "a push is still running" "$TMP/out" && (( skw != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" ]]'
+wait "$INFLIGHT"
+git --git-dir="$ROOT/books.git" update-ref -d refs/released/main
+( exec -a git-receive-pack bash -c 'sleep 3; git --git-dir="$1" update-ref refs/released/main "$2"' _ "$ROOT/books.git" "$EVIL" ) &
+INFLIGHT=$!; sleep 0.5; GIT_HUB_CUTOVER_WAIT=30 MODE=install run07; wait "$INFLIGHT"
+assert "SK2b. the cutover waits for the in-flight push, then purges what it landed, then marks" \
+  '! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(cfg books hub.releasedCutover)" == done ]]'
 git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"; chmod 0655 "$ROOT/.hooks/update"; MODE=install run07
 assert "H6i. hook content right but the hub user (its owner) can't execute it: drift, unmark, purge, rewritten executable" \
   'grep -q "update hook drifted" "$TMP/out" && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(stat -c %a "$ROOT/.hooks/update")" == 755 && "$(cfg books hub.releasedCutover)" == done ]]'

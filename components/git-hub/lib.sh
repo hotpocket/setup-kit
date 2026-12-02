@@ -163,6 +163,18 @@ hub_released_unmark_all() {
   return "$rc"
 }
 
+# hub_receive_quiet: no receive-pack runs as the hub user, waiting up to
+# GIT_HUB_CUTOVER_WAIT seconds (default 120). Reads /proc: no sudo.
+hub_receive_quiet() {
+  local waited=0
+  # the process itself (git-shell runs git-receive-pack or git receive-pack), not
+  # any command line that merely mentions it
+  while pgrep -u "$GIT_HUB_USER" -f '^(git-receive-pack|git receive-pack)( |$)' >/dev/null; do
+    (( waited >= ${GIT_HUB_CUTOVER_WAIT:-120} )) && return 1
+    sleep 1; waited=$((waited + 1))
+  done
+}
+
 # hub_hook_runs <file>: the hub user (who runs receive-pack) can execute it: the
 # target's owner, group or other execute bit, whichever class applies to that
 # user. Read from stat and id, so check mode never needs sudo.
@@ -215,6 +227,10 @@ hub_repo_ensure() {
     warn "bare repo $name.git: released-ref cutover not done"
     (( INSTALL )) || return 0
     hub_released_safe "$dir" || { hub_fail "git-hub: $name.git: update hook or receive.hideRefs not in force; released refs left unpublished"; return 1; }
+    # A push already in flight passed its hook checks before the guard: it can
+    # still write refs/released after the purge. Wait for every receive-pack the
+    # hub user runs to exit first; new ones meet the hook and are refused.
+    hub_receive_quiet || { hub_fail "git-hub: $name.git: a push is still running after ${GIT_HUB_CUTOVER_WAIT:-120}s; cutover not finished, run the install again"; return 1; }
     list="$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/released)" \
       || { hub_fail "git-hub: $name.git: cannot list refs/released"; return 1; }
     while read -r sha ref; do
