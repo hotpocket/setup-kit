@@ -166,11 +166,19 @@ hub_released_unmark_all() {
 # hub_receive_quiet: no receive-pack runs as the hub user, waiting up to
 # GIT_HUB_CUTOVER_WAIT seconds (default 120). Reads /proc: no sudo.
 hub_receive_quiet() {
-  local waited=0
+  local waited=0 max="${GIT_HUB_CUTOVER_WAIT:-120}" rc
+  [[ "$max" =~ ^[0-9]+$ ]] || { echo "GIT_HUB_CUTOVER_WAIT='$max' is not a whole number of seconds"; return 2; }
+  max=$((10#$max))
   # the process itself (git-shell runs git-receive-pack or git receive-pack), not
-  # any command line that merely mentions it
-  while pgrep -u "$GIT_HUB_USER" -f '^(git-receive-pack|git receive-pack)( |$)' >/dev/null; do
-    (( waited >= ${GIT_HUB_CUTOVER_WAIT:-120} )) && return 1
+  # any command line that merely mentions it. pgrep: 1 = none, 0 = running;
+  # anything else (error, pgrep missing) is not "quiet".
+  while :; do
+    pgrep -u "$GIT_HUB_USER" -f '^(git-receive-pack|git receive-pack)( |$)' >/dev/null; rc=$?
+    case $rc in
+      1) return 0 ;;
+      0) (( waited >= max )) && { echo "a push is still running after ${max}s"; return 1; } ;;
+      *) echo "cannot tell whether a push is running (pgrep exit $rc)"; return 2 ;;
+    esac
     sleep 1; waited=$((waited + 1))
   done
 }
@@ -194,6 +202,18 @@ hub_released_safe() {
     && git --git-dir="$1" config --get-all receive.hideRefs 2>/dev/null | grep -qx refs/released
 }
 
+# hub_released_purge <name> <bare>: delete every refs/released/* (each logged with its sha).
+hub_released_purge() {
+  local name="$1" dir="$2" list sha ref
+  list="$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/released)" \
+    || { hub_fail "git-hub: $name.git: cannot list refs/released"; return 1; }
+  while read -r sha ref; do
+    [[ -n "$ref" ]] || continue
+    hub_git --git-dir="$dir" update-ref -d "$ref" "$sha" || { hub_fail "git-hub: $name.git: cannot purge $ref"; return 1; }
+    log "bare repo $name.git: purged $ref ($sha), set before the guard"
+  done <<< "$list"
+}
+
 hub_repo_ensure() {
   local name="$1" slug="$2" dir="$GIT_HUB_ROOT/$1.git" k v drift=0
   local -A want=(
@@ -211,7 +231,7 @@ hub_repo_ensure() {
   # guard, then purge every refs/released/* (pushable before the guard, so not
   # trusted), then the marker. publish_released needs marker AND guard. Any drift
   # clears the marker first, so a run killed mid-repair is redone next install.
-  local marker=hub.releasedCutover ref sha list
+  local marker=hub.releasedCutover ref sha list why
   if [[ "$(git --git-dir="$dir" config --get "$marker" 2>/dev/null)" == done ]] && ! hub_released_safe "$dir"; then
     warn "bare repo $name.git: released-ref guard drifted; cutover must run again"
     if (( INSTALL )); then hub_git --git-dir="$dir" config --unset "$marker" || { hub_fail "git-hub: $name.git: clear $marker"; return 1; }; fi
@@ -227,17 +247,14 @@ hub_repo_ensure() {
     warn "bare repo $name.git: released-ref cutover not done"
     (( INSTALL )) || return 0
     hub_released_safe "$dir" || { hub_fail "git-hub: $name.git: update hook or receive.hideRefs not in force; released refs left unpublished"; return 1; }
-    # A push already in flight passed its hook checks before the guard: it can
-    # still write refs/released after the purge. Wait for every receive-pack the
-    # hub user runs to exit first; new ones meet the hook and are refused.
-    hub_receive_quiet || { hub_fail "git-hub: $name.git: a push is still running after ${GIT_HUB_CUTOVER_WAIT:-120}s; cutover not finished, run the install again"; return 1; }
-    list="$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/released)" \
-      || { hub_fail "git-hub: $name.git: cannot list refs/released"; return 1; }
-    while read -r sha ref; do
-      [[ -n "$ref" ]] || continue
-      hub_git --git-dir="$dir" update-ref -d "$ref" "$sha" || { hub_fail "git-hub: $name.git: cannot purge $ref"; return 1; }
-      log "bare repo $name.git: purged $ref ($sha), set before the guard"
-    done <<< "$list"
+    # Purge, drain, purge again: fetches still see refs/released (hideRefs hides
+    # it from pushers only), so a planted ref goes before anything waits; a push
+    # already past its hook checks can still land one, so wait for every
+    # receive-pack the hub user runs to exit, then purge what landed. New pushes
+    # meet the update hook (looked up at update time) and are refused.
+    hub_released_purge "$name" "$dir" || return 1
+    why="$(hub_receive_quiet)" || { hub_fail "git-hub: $name.git: $why; cutover not finished, run the install again"; return 1; }
+    hub_released_purge "$name" "$dir" || return 1
     list="$(git --git-dir="$dir" for-each-ref refs/released)" && [[ -z "$list" ]] \
       || { hub_fail "git-hub: $name.git: refs/released not empty after purge"; return 1; }
     hub_git --git-dir="$dir" config "$marker" done || { hub_fail "git-hub: $name.git: set $marker"; return 1; }

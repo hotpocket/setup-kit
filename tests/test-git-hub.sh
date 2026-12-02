@@ -231,16 +231,29 @@ rm -rf "$ROOT/.extra.git"
 # SK-2: a push in flight across the cutover (it passed its hook checks before the
 # guard) lands refs/released after the purge unless the cutover waits for it.
 git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover
-( exec -a git-receive-pack bash -c 'sleep 3; git --git-dir="$1" update-ref refs/released/main "$2"' _ "$ROOT/books.git" "$EVIL" ) &
+git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"   # planted: fetchable even with the guard on
+( exec -a git-receive-pack bash -c 'sleep 6; git --git-dir="$1" update-ref refs/released/main "$2"' _ "$ROOT/books.git" "$EVIL" ) &
 INFLIGHT=$!; sleep 0.5; GIT_HUB_CUTOVER_WAIT=1 MODE=install run07; skw=$?
-assert "SK2a. a push still running past the wait: [FAIL], nonzero, marker stays off" \
-  'grep -q "a push is still running" "$TMP/out" && (( skw != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" ]]'
+assert "SK2a. a push held open past the wait: [FAIL], nonzero, marker off, and the planted ref was purged before the wait (SK-7)" \
+  'grep -q "a push is still running" "$TMP/out" && (( skw != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" ]] && ! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null'
 wait "$INFLIGHT"
 git --git-dir="$ROOT/books.git" update-ref -d refs/released/main
 ( exec -a git-receive-pack bash -c 'sleep 3; git --git-dir="$1" update-ref refs/released/main "$2"' _ "$ROOT/books.git" "$EVIL" ) &
 INFLIGHT=$!; sleep 0.5; GIT_HUB_CUTOVER_WAIT=30 MODE=install run07; wait "$INFLIGHT"
 assert "SK2b. the cutover waits for the in-flight push, then purges what it landed, then marks" \
   '! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(cfg books hub.releasedCutover)" == done ]]'
+for pg in 2 3 127; do   # pgrep error, bad option, missing: none of them means "no push running"
+  printf '#!/bin/sh\nexit %s\n' "$pg" > "$BIN/pgrep"; chmod +x "$BIN/pgrep"
+  git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover; MODE=install run07q; skp=$?
+  assert "SK2c. pgrep exits $pg: [FAIL] says it cannot tell, nonzero, marker stays off" \
+    'grep -q "\[FAIL\].*books.git: cannot tell whether a push is running (pgrep exit $pg)" "$TMP/out" && (( skp != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" ]]'
+done
+rm -f "$BIN/pgrep"
+GIT_HUB_CUTOVER_WAIT=08 MODE=install run07
+assert "SK2d. a wait of 08 is read as decimal 8 (no arithmetic error); the cutover completes" '[[ "$(cfg books hub.releasedCutover)" == done ]] && ! grep -q "value too great" "$TMP/out"'
+git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover; GIT_HUB_CUTOVER_WAIT=soon MODE=install run07
+assert "SK2e. a wait that is not a number: [FAIL], marker stays off" 'grep -q "GIT_HUB_CUTOVER_WAIT=.soon. is not a whole number" "$TMP/out" && [[ -z "$(cfg books hub.releasedCutover)" ]]'
+MODE=install run07
 git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"; chmod 0655 "$ROOT/.hooks/update"; MODE=install run07
 assert "H6i. hook content right but the hub user (its owner) can't execute it: drift, unmark, purge, rewritten executable" \
   'grep -q "update hook drifted" "$TMP/out" && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(stat -c %a "$ROOT/.hooks/update")" == 755 && "$(cfg books hub.releasedCutover)" == done ]]'
