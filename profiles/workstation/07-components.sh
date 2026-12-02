@@ -304,8 +304,9 @@ if [[ "$(conf_get component_git_hub no)" == yes ]]; then
     (( INSTALL )) && { sudo mkdir -p "$GIT_HUB_ROOT"; sudo chown "$GIT_HUB_USER:$GIT_HUB_USER" "$GIT_HUB_ROOT"; }
   fi
   [[ -z "$GIT_HUB_REPOS" ]] && warn "git_hub_repos empty — the hub holds nothing"
-  hub_hook_ensure
-  hub_each hub_repo_ensure
+  # Each failure is a [FAIL] line (seen in quiet mode too) and fails the phase at its end.
+  hub_hook_ensure || { fail 'git-hub: hooks not installed; bare repos stay unpublished'; HUB_PROVISION_FAILED=1; }
+  hub_each hub_repo_ensure || { fail 'git-hub: a bare repo is not provisioned safely (see above)'; HUB_PROVISION_FAILED=1; }
   # relative = beside the conf's real file (the machine's role folder)
   HUB_PUSHERS="$(conf_get git_hub_pushers '' | sed "s|^~|$HOME|")"
   [[ -n "$HUB_PUSHERS" && "$HUB_PUSHERS" != /* ]] && HUB_PUSHERS="$(dirname "$(readlink -f "$HOST_CONF")")/$HUB_PUSHERS"
@@ -326,6 +327,9 @@ fi
 
 # A workstation is also a hub client when git_hub is set.
 hub_client_ensure || exit 1
+
+# Keep .configs (agent rules and skills) current from the hub (components/configs-autopull.md).
+source "$KIT_DIR/components/configs-autopull.sh"
 
 # The review box needs no local bare repos or hub system user.
 if [[ -n "$(conf_get git_hub_gate '')" ]]; then
@@ -968,3 +972,8 @@ fi
 if [[ "$(conf_get component_emudhra no)" == yes ]]; then
   source "$KIT_DIR/components/emudhra.sh"
 fi
+PHASE_RC=$?   # the phase's status until now (the last component's), kept as it was
+
+# git-hub provisioning failed above: every other component still ran; the phase fails.
+(( ${HUB_PROVISION_FAILED:-0} )) && exit 1
+exit "$PHASE_RC"

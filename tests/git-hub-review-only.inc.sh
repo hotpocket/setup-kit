@@ -99,7 +99,10 @@ assert 'RO6. PASS records exactly reviewed SHA and removes matching queued reque
   '(( RO_RC == 0 )) && [[ "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_REVIEWED" && ! -e "$RO_REQUEST" ]] && grep -q "released (reviewed Sol fixture, not pushed)" "$TMP/out"'
 assert 'RO7. review-only PASS never queries upstream, transports Git, or decrypts token' \
   '[[ "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_REVIEWED" ]] && ro_quiet'
+git --git-dir="$RO_CASE/hub/patches.git" config receive.hideRefs refs/released; git --git-dir="$RO_CASE/hub/patches.git" config hub.releasedCutover done
 ro_cli release; RO_RC=$?
+assert 'RO8a. review-only: refs/released/main = the release mark' \
+  '[[ "$(git --git-dir="$RO_CASE/hub/patches.git" rev-parse -q --verify refs/released/main)" == "$RO_REVIEWED" ]]'
 assert 'RO8. later code push reviews only last mark through new tip' \
   '(( RO_RC == 0 )) && [[ "$(head -1 "$RO_REQUEST" 2>/dev/null)" == "patches main $RO_REVIEWED $RO_SHA" ]] && grep -q "1 commit(s)" "$RO_REQUEST" && ! grep -q "whole-history" "$RO_REQUEST" && ro_quiet'
 queued=0; [[ -s "$RO_REQUEST" ]] && queued=1

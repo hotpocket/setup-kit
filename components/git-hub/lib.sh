@@ -14,6 +14,7 @@ GIT_HUB_UPSTREAM_BASE="$(conf_get git_hub_upstream_base git@github.com:)"
 GIT_HUB_TOKEN_FILE="$(conf_get git_hub_forward_token "$HOME/.config/setup-kit/hub-forward-token" | sed "s|^~|$HOME|")"
 
 hub_review_only() { [[ " $(conf_get git_hub_review_only '') " == *" $1 "* ]]; }
+hub_review_all() { [[ " $(conf_get git_hub_review_all '') " == *" $1 "* ]]; }   # no content carve-out
 
 # Every Git network operation has both protocol limits and a whole-process
 # deadline. Timeout signals Git's process group; children never own our lock.
@@ -31,12 +32,13 @@ hub_timeout() { if command -v gnutimeout >/dev/null 2>&1; then gnutimeout "$@"; 
 
 # hub_each <fn>: fn <name> <owner/repo> <clone dir> for every git_hub_repos entry
 hub_each() {
-  local e slug path
+  local e slug path rc=0
   for e in $GIT_HUB_REPOS; do
     slug="${e%%:*}"; path="${e#*:}"; [[ "$e" == *:* ]] || path="${slug##*/}"
     [[ "$slug" == */* ]] || { warn "git_hub_repos: bad entry '$e' (want owner/repo[:path])"; continue; }
-    "$1" "${slug##*/}" "$slug" "$GIT_HOME/$path"
+    "$1" "${slug##*/}" "$slug" "$GIT_HOME/$path" || rc=1   # every repo runs; any failure is reported
   done
+  return "$rc"
 }
 
 # ------------------------------------------------------------------ hub side
@@ -133,39 +135,122 @@ hub_as() {
 }
 
 # hub_repo_ensure <name> <owner/repo> <unused>: bare repo + its receive policy
+# hub_fail <text>: a hub provisioning step failed -- a [FAIL] line on the terminal
+# (quiet mode too) naming the repo and step, and the missing.log record.
+hub_fail() { miss "$*"; fail "$*"; }
+
+# hub_released_unmark_all: clear the cutover marker on EVERY bare repo under the
+# hub root (listed in git_hub_repos or not: the shared hook covers them all), so
+# each one's next hub_repo_ensure purges and re-marks. Fails if it cannot.
+hub_released_unmark_all() {
+  local dir name v list rc=0
+  # The hub user's view (install only): list the *.git entries as it (find
+  # includes dot-named ones like .configs.git), and fail on any it can't enter
+  # or whose config it can't read. Only a read that exits 0 counts as inspected.
+  list="$(hub_as find "$GIT_HUB_ROOT" -mindepth 1 -maxdepth 1 -name '*.git')" \
+    || { hub_fail "git-hub: cannot list $GIT_HUB_ROOT to clear hub.releasedCutover"; return 1; }
+  while IFS= read -r dir; do
+    [[ -n "$dir" ]] || continue
+    name="$(basename "$dir" .git)"
+    hub_as test -x "$dir" || { hub_fail "git-hub: $name.git: cannot enter it to clear hub.releasedCutover"; rc=1; continue; }
+    v="$(hub_git --git-dir="$dir" config --get --default unset hub.releasedCutover)" \
+      || { hub_fail "git-hub: $name.git: cannot read its config to clear hub.releasedCutover"; rc=1; continue; }
+    [[ "$v" == done ]] || continue
+    if hub_git --git-dir="$dir" config --unset hub.releasedCutover; then
+      log "bare repo $name.git: update hook replaced; released-ref cutover will run again"
+    else hub_fail "git-hub: $name.git: clear hub.releasedCutover"; rc=1; fi
+  done <<< "$list"
+  return "$rc"
+}
+
+# hub_hook_runs <file>: the hub user (who runs receive-pack) can execute it: the
+# target's owner, group or other execute bit, whichever class applies to that
+# user. Read from stat and id, so check mode never needs sudo.
+hub_hook_runs() {
+  local owner group mode bit=8#001
+  read -r owner group mode < <(stat -L -c '%U %G %a' "$1" 2>/dev/null) || return 1
+  if [[ "$owner" == "$GIT_HUB_USER" ]]; then bit=8#100
+  elif id -nG "$GIT_HUB_USER" 2>/dev/null | tr ' ' '\n' | grep -qxF "$group"; then bit=8#010; fi
+  (( 8#$mode & bit ))
+}
+
+# hub_released_safe <bare>: the update hook (refuses refs/released* pushes) is the
+# kit's, in force through core.hooksPath, and receive.hideRefs holds refs/released.
+hub_released_safe() {
+  [[ "$(git --git-dir="$1" config --get core.hooksPath 2>/dev/null)" == "$GIT_HUB_ROOT/.hooks" ]] \
+    && hub_hook_runs "$GIT_HUB_ROOT/.hooks/update" && cmp -s "$KIT_DIR/components/git-hub/update" "$GIT_HUB_ROOT/.hooks/update" \
+    && git --git-dir="$1" config --get-all receive.hideRefs 2>/dev/null | grep -qx refs/released
+}
+
 hub_repo_ensure() {
   local name="$1" slug="$2" dir="$GIT_HUB_ROOT/$1.git" k v drift=0
   local -A want=(
     [receive.denyNonFastForwards]=true [receive.denyDeletes]=true [receive.fsckObjects]=true
     [core.hooksPath]="$GIT_HUB_ROOT/.hooks" [core.sharedRepository]=group
+    [receive.hideRefs]=refs/released   # git refuses pushes to it; only release writes it
   )
   hub_review_only "$name" || want[hub.upstream]="${GIT_HUB_UPSTREAM_BASE}${slug}.git"
   if [[ ! -f "$dir/HEAD" ]]; then
     warn "bare repo $name.git missing ($slug)"
     (( INSTALL )) || return 0
-    do_or_say hub_git init -q --bare --shared=group -b main "$dir" || { miss "git-hub: init $name.git"; return 1; }
+    do_or_say hub_git init -q --bare --shared=group -b main "$dir" || { hub_fail "git-hub: init $name.git"; return 1; }
+  fi
+  # Released-ref cutover (components/git-hub.md): the update hook, then the
+  # guard, then purge every refs/released/* (pushable before the guard, so not
+  # trusted), then the marker. publish_released needs marker AND guard. Any drift
+  # clears the marker first, so a run killed mid-repair is redone next install.
+  local marker=hub.releasedCutover ref sha list
+  if [[ "$(git --git-dir="$dir" config --get "$marker" 2>/dev/null)" == done ]] && ! hub_released_safe "$dir"; then
+    warn "bare repo $name.git: released-ref guard drifted; cutover must run again"
+    if (( INSTALL )); then hub_git --git-dir="$dir" config --unset "$marker" || { hub_fail "git-hub: $name.git: clear $marker"; return 1; }; fi
   fi
   for k in "${!want[@]}"; do
     v="$(git --git-dir="$dir" config --get "$k" 2>/dev/null)"
     [[ "$v" == "${want[$k]}" ]] && continue
     drift=1
-    if (( INSTALL )); then hub_git --git-dir="$dir" config "$k" "${want[$k]}"
+    if (( INSTALL )); then hub_git --git-dir="$dir" config "$k" "${want[$k]}" || { hub_fail "git-hub: $name.git: set $k"; return 1; }
     else warn "bare repo $name.git: $k is '${v:-unset}', want '${want[$k]}'"; fi
   done
+  if [[ "$(git --git-dir="$dir" config --get "$marker" 2>/dev/null)" != done ]]; then
+    warn "bare repo $name.git: released-ref cutover not done"
+    (( INSTALL )) || return 0
+    hub_released_safe "$dir" || { hub_fail "git-hub: $name.git: update hook or receive.hideRefs not in force; released refs left unpublished"; return 1; }
+    list="$(git --git-dir="$dir" for-each-ref --format='%(objectname) %(refname)' refs/released)" \
+      || { hub_fail "git-hub: $name.git: cannot list refs/released"; return 1; }
+    while read -r sha ref; do
+      [[ -n "$ref" ]] || continue
+      hub_git --git-dir="$dir" update-ref -d "$ref" "$sha" || { hub_fail "git-hub: $name.git: cannot purge $ref"; return 1; }
+      log "bare repo $name.git: purged $ref ($sha), set before the guard"
+    done <<< "$list"
+    list="$(git --git-dir="$dir" for-each-ref refs/released)" && [[ -z "$list" ]] \
+      || { hub_fail "git-hub: $name.git: refs/released not empty after purge"; return 1; }
+    hub_git --git-dir="$dir" config "$marker" done || { hub_fail "git-hub: $name.git: set $marker"; return 1; }
+    log "bare repo $name.git: released-ref cutover done"
+  fi
   (( drift && INSTALL )) && log "bare repo $name.git: receive policy set"
   [[ -f "$dir/HEAD" ]] && ok "bare repo $name.git${want[hub.upstream]:+ → ${want[hub.upstream]}}"
 }
 
-# hub_hook_ensure: <root>/.hooks/post-receive, by content
+# hub_hook_ensure: <root>/.hooks/{post-receive,update}, by content. update refuses
+# pushes to refs/released*; it is in place before any repo's guard and purge.
 hub_hook_ensure() {
-  local src="$KIT_DIR/components/git-hub/post-receive" dst="$GIT_HUB_ROOT/.hooks/post-receive"
-  if [[ -x "$dst" ]] && cmp -s "$src" "$dst"; then ok "post-receive hook current"; return 0; fi
-  [[ -e "$dst" ]] && warn "post-receive hook drifted" || warn "post-receive hook missing"
-  (( INSTALL )) || return 0
-  hub_as mkdir -p "$GIT_HUB_ROOT/.hooks" "$GIT_HUB_ROOT/log"
-  # read as us (the hub user may not reach the kit's checkout), owned by the hub user
-  if [[ "$GIT_HUB_USER" == "$(id -un)" ]]; then install -m 0755 "$src" "$dst"
-  else sudo install -m 0755 -o "$GIT_HUB_USER" -g "$GIT_HUB_USER" "$src" "$dst"; fi && log "wrote $dst"
+  local h src dst
+  for h in post-receive update; do
+    src="$KIT_DIR/components/git-hub/$h" dst="$GIT_HUB_ROOT/.hooks/$h"
+    if hub_hook_runs "$dst" && cmp -s "$src" "$dst"; then ok "$h hook current"; continue; fi
+    [[ -e "$dst" ]] && warn "$h hook drifted" || warn "$h hook missing"
+    (( INSTALL )) || continue
+    # A repo marked done before this hook was replaced could hold a ref pushed
+    # while the hook was not the kit's: unmark every repo first, so each one's
+    # cutover (purge) runs again after the new hook is in place.
+    if [[ "$h" == update ]]; then hub_released_unmark_all || return 1; fi
+    hub_as mkdir -p "$GIT_HUB_ROOT/.hooks" "$GIT_HUB_ROOT/log" \
+      || { hub_fail "git-hub: cannot create $GIT_HUB_ROOT/.hooks or $GIT_HUB_ROOT/log"; return 1; }
+    # read as us (the hub user may not reach the kit's checkout), owned by the hub user
+    if [[ "$GIT_HUB_USER" == "$(id -un)" ]]; then install -m 0755 "$src" "$dst"
+    else sudo install -m 0755 -o "$GIT_HUB_USER" -g "$GIT_HUB_USER" "$src" "$dst"; fi || { hub_fail "git-hub: cannot write $dst"; return 1; }
+    log "wrote $dst"
+  done
 }
 
 # hub_keys_ensure <pushers file>: <root>/.ssh/authorized_keys, by content.

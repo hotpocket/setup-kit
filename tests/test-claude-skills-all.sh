@@ -51,5 +51,20 @@ printf 'component_claude_skills=yes\ngstack_skills="careful"\n' > "$TMP/host.con
 out="$(run)"
 assert "gstack_skills= overrides the default pair"   "would_link '$H/.claude/skills/careful/SKILL.md' && ! would_link '$H/.claude/skills/browse/SKILL.md'"
 
+echo "phase 08: .configs owned by configs-autopull is never pulled (C3-O2)"
+printf '#!/bin/bash\necho "$*" >> "%s/git.calls"\nexec /usr/bin/git "$@"\n' "$TMP" > "$TMP/bin/git"; chmod +x "$TMP/bin/git"
+rm -f "$CONDUCT/skills/conduct/templates/vault-digest"   # a wanted path is missing: phase 08 would pull
+run_install() { HOME="$H" HOST_CONF="$TMP/host.conf" KIT_LOG_DIR="$TMP/logs" PATH="$TMP/bin:$PATH" \
+        bash "$KIT_DIR/profiles/workstation/08-claude-skills.sh" install 2>&1; }
+: > "$TMP/git.calls"; printf 'component_claude_skills=yes\ncomponent_configs_autopull=yes\n' > "$TMP/host.conf"
+out="$(run_install)"
+assert "autopull on: no pull of .configs, no pull hint, says who moves it" \
+  "! grep -q 'git/.configs pull' '$TMP/git.calls' && ! grep -q 'git/.configs pull' <<<\"\$out\" && grep -q 'moved only by configs-autopull' <<<\"\$out\""
+: > "$TMP/git.calls"; printf 'component_claude_skills=yes\n' > "$TMP/host.conf"
+out="$(run_install)"
+assert "autopull off: the old pull path is still taken (the test can see a pull)" \
+  "grep -q 'git/.configs pull' '$TMP/git.calls' || grep -q 'git/.configs pull' <<<\"\$out\""
+rm -f "$TMP/bin/git"
+
 echo "  $pass passed, $fail failed"
 (( fail == 0 ))

@@ -1,0 +1,105 @@
+#!/bin/bash
+# configs-autopull <checkout> <remote> <url> <ref>: fast-forward a .configs
+# checkout to what is RELEASED (components/configs-autopull.md). Run by
+# configs-autopull.timer. The release source is <remote> (effective URL must
+# be exactly <url>) at <ref>: the hub's refs/released/master, or GitHub's
+# master. Anything checked out that the release doesn't contain refuses: the
+# box would be running unreleased rules.
+#
+# exit 0: up to date, advanced, busy, or the source unreachable
+# exit 1: refused. The failed unit is what the fleet dashboard and fleet-watch
+#         show. A human or the box's owner fixes it.
+#
+# Fast-forward only: never resets, stashes, rebases, checks out or pushes.
+set -uo pipefail
+BRANCH=master
+STALE_LOCK_MIN=10      # an index.lock older than this is a killed git, not a busy one
+SOURCE_SILENT_HOURS=24 # failed fetches stay quiet until the last good one is this old
+REL=refs/configs-autopull/released   # private ref: no remote-tracking config can move it
+
+say() { echo "configs-autopull: $*"; }
+refuse() { say "REFUSED: $* (nothing changed)"; exit 1; }
+# No hooks, no submodule recursion: only the fetch and the fast-forward run.
+SAFE=(-c core.hooksPath=/dev/null -c submodule.recurse=false)
+g() { git "${SAFE[@]}" "$@"; }
+on_branch() {
+  [[ "$(g symbolic-ref --quiet HEAD)" == "refs/heads/$BRANCH" ]] \
+    || refuse "on $(g symbolic-ref --quiet --short HEAD || echo 'a detached HEAD'), want $BRANCH"
+}
+# Effective URLs (after insteadOf), exactly one. Never printed: a URL can carry a password.
+remote_is() { [[ "$(g remote get-url --all "$1" 2>/dev/null)" == "$2" ]]; }
+durable() {  # durable <file> <text>: same-dir temp, fsync, rename, fsync the dir
+  local tmp="$1.tmp.$$"
+  printf '%s\n' "$2" > "$tmp" && sync "$tmp" && mv -f "$tmp" "$1" && sync "$(dirname "$1")"
+}
+fetch() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+  timeout 120 git "${SAFE[@]}" fetch --quiet --no-tags --no-recurse-submodules --refmap= "$@" 2>&1; }
+
+(( $# == 4 )) || { echo "usage: configs-autopull <checkout> <remote> <url> <ref>" >&2; exit 2; }
+repo="$1" src="$2" src_url="$3" src_ref="$4"
+cd "$repo" 2>/dev/null || refuse "no checkout at $repo"
+gitdir="$(g rev-parse --absolute-git-dir 2>/dev/null)" || refuse "$repo is not a git checkout"
+[[ "$(g rev-parse --show-toplevel)" == "$(pwd -P)" ]] || refuse "$repo is inside another checkout, not its root"
+remote_is "$src" "$src_url" || refuse "remote $src must be exactly the configured release source"
+pending="$gitdir/configs-autopull.pending"
+
+# One run at a time; the kernel drops the lock if a run is killed.
+exec 9<"$gitdir"
+flock -n 9 || { say "another run holds the lock; skipped"; exit 0; }
+
+if [[ -e "$gitdir/index.lock" ]]; then
+  [[ -n "$(find "$gitdir/index.lock" -mmin +"$STALE_LOCK_MIN" 2>/dev/null)" ]] \
+    && refuse "stale $gitdir/index.lock (a killed git?); inspect the checkout, then remove it"
+  say "index.lock present (git busy); skipped"; exit 0
+fi
+on_branch
+
+# A run killed mid-update left a durable record "<old> <target>" first. With
+# HEAD at either end and a clean tree, the update finished or never started:
+# drop the record and carry on. With HEAD at <old> and the index and tracked
+# files exactly <target>, finish it. Anything else is for a human.
+clean() { g diff --quiet && g diff --cached --quiet; }
+if [[ -e "$pending" ]]; then
+  read -r p_old p_new < "$pending" || refuse "unreadable $pending"
+  head="$(g rev-parse HEAD)"
+  if [[ "$head" == "$p_new" || "$head" == "$p_old" ]] && clean; then
+    rm -f "$pending" && sync "$gitdir"
+  elif [[ "$head" == "$p_old" ]] && g diff --quiet "$p_new" && g diff --cached --quiet "$p_new"; then
+    out="$(g merge --ff-only --no-overwrite-ignore --quiet "$p_new" 2>&1)" || refuse "finishing an interrupted update failed: $out"
+    rm -f "$pending" && sync "$gitdir"
+    say "finished an interrupted update ${p_old:0:7} -> ${p_new:0:7}"; exit 0
+  else
+    refuse "an interrupted update (${p_old:0:7} -> ${p_new:0:7}) left a state it can't finish; inspect, then remove $pending"
+  fi
+fi
+
+# Before the fetch, so an unreachable source can't hide it. Local edits refuse
+# even when up to date: the live rules must match what was released.
+if ! clean; then
+  refuse "tracked files changed: $(g diff HEAD --name-only | head -5 | tr '\n' ' ')"
+fi
+
+if ! fetch "$src" "+$src_ref:$REL"; then
+  # Git truncates FETCH_HEAD even on a failed fetch, so keep our own stamp.
+  [[ -n "$(find "$gitdir/configs-autopull.fetched" -mmin -$((SOURCE_SILENT_HOURS * 60)) 2>/dev/null)" ]] \
+    || refuse "no good fetch of the release source in ${SOURCE_SILENT_HOURS}h"
+  # Quiet only if what is checked out is inside the last release fetched.
+  g merge-base --is-ancestor HEAD "$REL" 2>/dev/null \
+    || refuse "release source unreachable, and HEAD is not in the last release fetched"
+  say "release source unreachable; skipped, retrying next run"; exit 0
+fi
+touch "$gitdir/configs-autopull.fetched"
+
+on_branch   # again: it could have changed during the fetch
+target="$(g rev-parse --verify --quiet "$REL^{commit}")" || refuse "no released commit after fetch"
+old="$(g rev-parse HEAD)"
+ahead="$(g rev-list --count "$target..HEAD")" || refuse "cannot compare HEAD with the release"
+behind="$(g rev-list --count "HEAD..$target")" || refuse "cannot compare HEAD with the release"
+(( ahead )) && refuse "$ahead commit(s) checked out that are not released; the box runs unreleased rules until release catches up or they are removed by hand"
+(( behind )) || { say "up to date at ${old:0:7}"; exit 0; }
+
+durable "$pending" "$old $target" || refuse "cannot record the update in $pending"
+# --no-overwrite-ignore: an ignored local file (a *.local) is never replaced.
+out="$(g merge --ff-only --no-overwrite-ignore --quiet "$target" 2>&1)" || { rm -f "$pending"; refuse "merge failed: $out"; }
+rm -f "$pending" && sync "$gitdir"
+say "${old:0:7} -> $(g rev-parse --short HEAD) ($behind commit(s))"

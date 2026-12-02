@@ -46,6 +46,7 @@ bare repo is `<basename>.git`; `owner/repo` is its GitHub upstream; `:path` is w
 | `git_hub` | client | hub address (IP or name), on a worker or workstation. The move-the-hub knob. |
 | `git_hub_repos` | both | client: which clones route via the hub. hub: which bare repos exist. |
 | `git_hub_review_only` | control VM 103 | Space-separated basenames from `git_hub_repos` that go through the normal release review but are never forwarded upstream. |
+| `git_hub_review_all` | hub | Space-separated basenames with no content carve-out: every range is release-reviewed, docs-only and empty ones included. `.configs` is listed (Brandon, 2026-12-01): its docs and vault are instructions agents follow, and configs-autopull makes a release live on other boxes. `forward` and `stage` refuse these repos; list them on every box that runs either. |
 | `component_git_hub` | hub | `yes` provisions the hub. |
 | `git_hub_root` | hub | default `/srv/git` (the `git` user's home). |
 | `git_hub_pushers` | hub | file of public keys allowed to push, one per line; the kit renders them into the `git` user's `authorized_keys`, each prefixed `restrict`. |
@@ -76,16 +77,17 @@ bare repo is `<basename>.git`; `owner/repo` is its GitHub upstream; `:path` is w
 - Bare repos are created **empty**; the first push from the worker seeds them with
   its full history (workers are usually ahead of GitHub — that is the point).
 - `post-receive` (one copy under `<root>/.hooks`, `core.hooksPath`) appends one JSON
-  line per ref to `<root>/log/receive.jsonl` and tells the pusher how to forward
-  and deploy. It cannot fail a push.
+  line per ref to `<root>/log/receive.jsonl` and tells the pusher the release run takes it
+  from there. It cannot fail a push. `update` (same dir) refuses any push to `refs/released*`.
 - The human reads through group `git` (the kit adds the user; `core.sharedRepository=group`).
 - `git-hub status` — per repo/branch: hub head vs last forwarded. Local state only
   (`~/.local/state/git-hub/`), no network.
-- `git-hub forward <name> [branch]` — pushes hub branches to the GitHub upstream as
+- `git-hub forward <name> [branch]` — refuses review-only and `git_hub_review_all` repos
+  (only a verdict's exact sha leaves those). Otherwise pushes hub branches to the GitHub upstream as
   the human (their key — the YubiKey on a workstation). Never forces; GitHub refuses
   a non-fast-forward and the human merges by hand. A token file
   (`git_hub_forward_token`) serves instead when no key is in reach.
-- `git-hub stage <name>` — fast-forwards the human's working clone
+- `git-hub stage <name>` — refuses `git_hub_review_all` repos (their clones follow the release). Otherwise fast-forwards the human's working clone
   (`$GIT_HOME/<path>`) from the hub, refusing a dirty tree or a diverged branch, then
   prints the `git_hub_deploy` command. **It never deploys.**
 - `git-hub release` — the release pipeline (global CLAUDE.md, "What is live runs from
@@ -101,6 +103,15 @@ bare repo is `<basename>.git`; `owner/repo` is its GitHub upstream; `:path` is w
     pass forwards **exactly that sha**; reject holds it until main moves again.
   - hub branches already in main are deleted. Feature branches are never merged or forwarded.
   - every outcome is one line in `~/.local/state/git-hub/release.log`.
+  - each run publishes `refs/released/<branch>` in the bare repo: GitHub's branch, or the
+    release mark for a review-only repo. Hub clients that may run only released code
+    fetch it (components/configs-autopull.md). Only the release run writes it: the shared
+    `update` hook refuses any push to `refs/released*`, and `receive.hideRefs=refs/released`
+    hides it from pushers. Provisioning runs a restartable cutover per repo: hook, guard, purge
+    every `refs/released/*` already there (pushable until then; each logged with its sha), an
+    empty re-listing, then `hub.releasedCutover=done` in the repo's config. Drift in hook or
+    guard clears the marker first. Release publishes only with marker AND guard; any failure
+    fails the install for that repo.
 
 ### Review-only repos
 

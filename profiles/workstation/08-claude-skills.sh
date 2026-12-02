@@ -185,7 +185,10 @@ repo_stale() {             # dir -> 0 if a wanted path INSIDE dir is absent
 ensure_repo() {            # dir url  -> 0 if present after, 1 otherwise
   local dir="$1" url="$2" name; name="$(basename "$dir")"
   if [[ -d "$dir/.git" ]]; then
-    if (( INSTALL )) && [[ -n "$url" ]] && repo_stale "$dir"; then
+    if [[ "$name" == .configs && "$(conf_get component_configs_autopull no)" == yes ]]; then
+      # configs-autopull alone moves it, to released commits only (components/configs-autopull.md)
+      ok "repo $name present (moved only by configs-autopull)"
+    elif (( INSTALL )) && [[ -n "$url" ]] && repo_stale "$dir"; then
       if github_card_transport --dir "$dir"; then
         warn "repo $name card-backed SSH pull belongs to the preamble / interactive shell — skipping in phase 08 (using as-is)"
         hint "run: git -C $dir pull --ff-only"

@@ -1,0 +1,9 @@
+#!/bin/bash
+# setup-kit git hub: update hook (components/git-hub.md). Installed once under
+# <root>/.hooks and shared via core.hooksPath. refs/released* is written only by
+# `git-hub release` on the hub itself (update-ref runs no hook): any push to it
+# is refused here, whatever receive.hideRefs says.
+case "$1" in
+  refs/released*) echo "hub: $1 is written only by the release run; push refused" >&2; exit 1 ;;
+esac
+exit 0

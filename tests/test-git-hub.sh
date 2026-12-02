@@ -165,6 +165,9 @@ HUBON=(component_git_hub=yes "git_hub_root=$ROOT" "git_hub_user=$ME" "git_hub_pu
 run07() { PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$TMP/hub.conf" KIT_LOG_DIR="$TMP" KIT_QUIET=0 \
   bash "$KIT_DIR/profiles/workstation/07-components.sh" "${MODE:-check}" >"$TMP/out" 2>&1; }
 cfg() { git --git-dir="$ROOT/$1.git" config --get "$2"; }
+# quiet mode, as under bootstrap: only what reaches the terminal is in $TMP/out
+run07q() { PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$TMP/hub.conf" KIT_LOG_DIR="$TMP" KIT_RUN_LOG="$TMP/run.log" KIT_VERBOSE=0 \
+  bash "$KIT_DIR/profiles/workstation/07-components.sh" "${MODE:-check}" >"$TMP/out" 2>&1; }
 
 hubconf; run07
 assert "H1. flag unset: opt-in, off by name, nothing created" \
@@ -195,6 +198,44 @@ assert "H6a. policy switched off on an existing repo: check names it" \
   'grep -q "WARN.*books.git: receive.denyNonFastForwards is .false." "$TMP/out"'
 MODE=install run07
 assert "H6b. install restores it" '[[ "$(cfg books receive.denyNonFastForwards)" == true ]]'
+# DB-01: a refs/released/* pushed before the guard existed is not trusted
+git --git-dir="$ROOT/books.git" config --unset-all receive.hideRefs
+EVIL="$(git --git-dir="$ROOT/books.git" commit-tree "$(git --git-dir="$ROOT/books.git" mktree </dev/null)" -m evil)"
+git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"
+MODE=install run07
+assert "H6c. install sets the guard, then purges a released ref set before it, naming it" \
+  '[[ "$(cfg books receive.hideRefs)" == refs/released ]] && ! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ -x "$ROOT/.hooks/update" ]]'
+git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover; git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"
+MODE=install run07
+assert "H6d. an interrupted cutover (guard on, marker off) is finished by the next install" \
+  '[[ "$(cfg books hub.releasedCutover)" == done ]] && ! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out"'
+git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover; git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"
+git --git-dir="$ROOT/wbt.git" config --unset hub.releasedCutover
+touch "$ROOT/books.git/refs/released/main.lock"; MODE=install run07q; h6e=$?
+assert "H6e. a purge that fails, quiet mode: [FAIL] names repo and step, phase exits nonzero, marker off; the next repo still ran" \
+  'grep -q "\[FAIL\].*books.git: cannot purge refs/released/main" "$TMP/out" && grep -q "\[FAIL\].*git-hub: a bare repo is not provisioned safely" "$TMP/out" && (( h6e != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" && "$(cfg wbt hub.releasedCutover)" == done ]]'
+rm -f "$ROOT/books.git/refs/released/main.lock"; MODE=install run07
+git --git-dir="$ROOT/books.git" config --unset-all receive.hideRefs; MODE=install run07
+assert "H6f. guard drift clears the marker first, then the cutover runs again" \
+  'grep -q "books.git: released-ref guard drifted" "$TMP/out" && [[ "$(cfg books hub.releasedCutover)" == done && "$(cfg books receive.hideRefs)" == refs/released ]]'
+git init -q --bare "$ROOT/.extra.git"; git --git-dir="$ROOT/.extra.git" config hub.releasedCutover done   # dot-named like .configs.git, not in git_hub_repos
+git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"; echo "# drifted" >> "$ROOT/.hooks/update"; MODE=install run07
+assert "H6g. update hook replaced: every marked repo under the root (listed or not) is unmarked first; listed ones purge and re-mark" \
+  'grep -q "books.git: update hook replaced" "$TMP/out" && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(cfg books hub.releasedCutover)" == done && -d "$ROOT/.extra.git" && -z "$(git --git-dir="$ROOT/.extra.git" config --get hub.releasedCutover)" ]] && cmp -s "$KIT_DIR/components/git-hub/update" "$ROOT/.hooks/update"'
+git --git-dir="$ROOT/.extra.git" config hub.releasedCutover done; chmod 000 "$ROOT/.extra.git"; echo "# drifted" >> "$ROOT/.hooks/update"
+MODE=install run07q; h6j=$?; chmod 755 "$ROOT/.extra.git"
+assert "H6j. a marked repo the hub user can't enter: [FAIL] names it, nonzero, the hook is NOT replaced" \
+  'grep -q "\[FAIL\].*\.extra\.git: cannot enter it" "$TMP/out" && (( h6j != 0 )) && ! cmp -s "$KIT_DIR/components/git-hub/update" "$ROOT/.hooks/update"'
+MODE=install run07
+rm -rf "$ROOT/.extra.git"
+git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"; chmod 0655 "$ROOT/.hooks/update"; MODE=install run07
+assert "H6i. hook content right but the hub user (its owner) can't execute it: drift, unmark, purge, rewritten executable" \
+  'grep -q "update hook drifted" "$TMP/out" && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(stat -c %a "$ROOT/.hooks/update")" == 755 && "$(cfg books hub.releasedCutover)" == done ]]'
+git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"; echo "# drifted" >> "$ROOT/.hooks/update"; chmod a-w "$ROOT/.hooks"
+MODE=install run07q; h6h=$?; chmod u+w "$ROOT/.hooks"
+assert "H6h. hook cannot be replaced, quiet mode: [FAIL] names the hook, nonzero, no repo marked done, nothing purged under an unknown hook" \
+  'grep -q "\[FAIL\].*git-hub: cannot write .*/.hooks/update" "$TMP/out" && grep -q "\[FAIL\].*git-hub: hooks not installed" "$TMP/out" && (( h6h != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" ]] && git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null'
+MODE=install run07
 
 # a relative pushers path resolves next to the conf's REAL file: the conf is a
 # link into the machine's role folder, and the pushers file lives beside it
@@ -354,6 +395,28 @@ assert "R6a. pass forwards exactly the reviewed sha, not the newer head; lease c
   '[[ "$(upsha)" == "$C1" && ! -e "$LEASE" ]] && grep -q "books.*${C1:0:9}.*forwarded.*Sol clean" "$RLOG"'
 cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R6b. the remainder gets its own review" '[[ "$(calls)" == 2 ]] && tail -1 "$TMP/t3x.calls" | grep -q "${C1:0:9}\.\.${C2:0:9}"'
+assert "RP1. release publishes refs/released/main = GitHub's main (what is released)" \
+  '[[ "$(git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main)" == "$(upsha)" ]] && grep -q "books main released ref .* -> ${C1:0:9}" "$RLOG"'
+git -C "$W/books" push -q "$ROOT/books.git" "$C2:refs/released/main" >/dev/null 2>&1; rp=$?
+assert "RP2. a worker push to refs/released is refused (receive.hideRefs)" \
+  '(( rp != 0 )) && [[ "$(git --git-dir="$ROOT/books.git" rev-parse refs/released/main)" == "$C1" ]]'
+git --git-dir="$ROOT/books.git" config --unset-all receive.hideRefs; git --git-dir="$ROOT/books.git" update-ref -d refs/released/main
+cli release
+assert "RP3. without the receive.hideRefs guard nothing is published, and it says so" \
+  '! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books: receive.hideRefs lacks refs/released" "$TMP/out" && [[ "$(calls)" == 2 ]]'
+git --git-dir="$ROOT/books.git" config receive.hideRefs refs/released; cli release
+assert "RP4. guard back: the next release run publishes it again" '[[ "$(git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main)" == "$C1" ]]'
+git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover; git --git-dir="$ROOT/books.git" update-ref -d refs/released/main; cli release
+assert "RP4b. guard on but cutover marker off: nothing published, and it says so" \
+  '! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books: released-ref cutover not done" "$TMP/out"'
+git --git-dir="$ROOT/books.git" config hub.releasedCutover done; cli release
+git --git-dir="$ROOT/books.git" config --unset-all receive.hideRefs
+git -C "$W/books" push -q "$ROOT/books.git" "$C2:refs/released/main" >/dev/null 2>&1; rp=$?
+git --git-dir="$ROOT/books.git" config receive.hideRefs '!refs/released/main'
+git -C "$W/books" push -q "$ROOT/books.git" "$C2:refs/released/other" >/dev/null 2>&1; rq=$?
+git --git-dir="$ROOT/books.git" config --replace-all receive.hideRefs refs/released
+assert "RP5. the update hook refuses pushes to refs/released* with the guard unset or negated" \
+  '(( rp != 0 && rq != 0 )) && [[ "$(git --git-dir="$ROOT/books.git" rev-parse refs/released/main)" == "$C1" ]] && ! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/other >/dev/null'
 cli verdict books "$C2" reject "breaks run.sh"
 cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R7a. reject: upstream unchanged, the same sha is not reviewed again" \
@@ -501,6 +564,32 @@ assert "R34b. ...code opens no review" '[[ "$(calls)" == "$n0" && "$(upsha)" == 
 cli forward books main; cli verdict books "$(hubsha)" pass --sol=sol-test "x"
 assert "R34c. ...and neither forward nor verdict pass sends it out" '[[ "$(upsha)" == "$U5" ]] && grep -q "held" "$TMP/out"'
 sed -i '/^git_hub_hold=/d' "$TMP/role/hub.conf"; cli release
+advance
+# C1-O1/C2-N1/C2-S2/C3-S4: git_hub_review_all (.configs) -- each case from its own released base (advance)
+echo "git_hub_review_all=books" >> "$TMP/role/hub.conf"
+wcommit docs/only.md; cli release
+assert "RA1. review_all: a docs-only range goes to review, not out; the released ref stays" \
+  '[[ "$(upsha)" == "$U5" && "$(calls)" == $((n0 + 1)) && "$(git --git-dir="$ROOT/books.git" rev-parse refs/released/main)" == "$U5" ]]'
+advance; git -C "$W/books" commit -q --allow-empty -m empty; git -C "$W/books" push -q "$ROOT/books.git" main >/dev/null 2>&1; cli release
+assert "RA2. review_all: an empty-only range (nothing else in it) goes to review too" \
+  '[[ "$(git -C "$W/books" log --format=%s "$U5..HEAD")" == empty && "$(upsha)" == "$U5" && "$(calls)" == $((n0 + 1)) ]]'
+advance
+WR="$TMP/wbt-ra"; git clone -q "$ROOT/wbt.git" "$WR" 2>/dev/null   # wbt diverged in R12: reconcile it first
+git -C "$WR" pull -q --no-rebase --no-edit "file://$GH/acme/wbt.git" main >/dev/null 2>&1
+git -C "$WR" push -q origin main >/dev/null 2>&1; git -C "$WR" push -q "file://$GH/acme/wbt.git" main >/dev/null 2>&1
+mkdir -p "$WR/docs"; echo w > "$WR/docs/w.md"; git -C "$WR" add docs/w.md; git -C "$WR" commit -q -m "wbt docs"; git -C "$WR" push -q origin main >/dev/null 2>&1
+wcommit docs/also.md; cli release
+assert "RA5. per repo: wbt (not review_all) forwards its docs-only range as content while books goes to review" \
+  '[[ "$(git --git-dir="$GH/acme/wbt.git" rev-parse main)" == "$(git -C "$WR" rev-parse HEAD)" && "$(upsha)" == "$U5" && "$(calls)" == $((n0 + 1)) ]]'
+cli forward books main; rf=$?
+assert "RA3. review_all: git-hub forward refuses, names release and the exact-sha verdict; nothing moves" \
+  '(( rf != 0 )) && grep -q "review-all.*git-hub verdict books" "$TMP/out" && [[ "$(upsha)" == "$U5" && "$(git --git-dir="$ROOT/books.git" rev-parse refs/released/main)" == "$U5" ]]'
+cli status
+assert "RA4. review_all: status never suggests forward for it" '! grep -q "git-hub forward books" "$TMP/out" && grep -q "books .*git-hub release" "$TMP/out"'
+CH0="$(git -C "$HUMAN/site/books" rev-parse HEAD)"; cli stage books; rs=$?
+assert "RA6. review_all: git-hub stage refuses; the working clone does not move" \
+  '(( rs != 0 )) && grep -q "books is review-all: stage refuses" "$TMP/out" && [[ "$(git -C "$HUMAN/site/books" rev-parse HEAD)" == "$CH0" ]]'
+sed -i '/^git_hub_review_all=/d' "$TMP/role/hub.conf"
 advance
 # lease owner liveness: T3's own run records (global rule: a lease is reclaimed when its owner is dead)
 T3DB="$TMP/t3.sqlite"
