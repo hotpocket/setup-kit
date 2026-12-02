@@ -236,12 +236,23 @@ git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"   # plante
 INFLIGHT=$!; sleep 0.5; GIT_HUB_CUTOVER_WAIT=1 MODE=install run07; skw=$?
 assert "SK2a. a push held open past the wait: [FAIL], nonzero, marker off, and the planted ref was purged before the wait (SK-7)" \
   'grep -q "a push is still running" "$TMP/out" && (( skw != 0 )) && [[ -z "$(cfg books hub.releasedCutover)" ]] && ! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null'
-wait "$INFLIGHT"
+wait "$INFLIGHT"; git init -q "$TMP/sk7"
+git -C "$TMP/sk7" fetch -q "file://$ROOT/books.git" refs/released/main:refs/sk7 >/dev/null 2>&1; skf=$?
+assert "SK7a. cutover timed out, the in-flight push landed refs/released: it is on the hub but no fetch serves it" \
+  'git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && (( skf != 0 )) && ! git -C "$TMP/sk7" rev-parse -q --verify refs/sk7 >/dev/null'
 git --git-dir="$ROOT/books.git" update-ref -d refs/released/main
 ( exec -a git-receive-pack bash -c 'sleep 3; git --git-dir="$1" update-ref refs/released/main "$2"' _ "$ROOT/books.git" "$EVIL" ) &
 INFLIGHT=$!; sleep 0.5; GIT_HUB_CUTOVER_WAIT=30 MODE=install run07; wait "$INFLIGHT"
 assert "SK2b. the cutover waits for the in-flight push, then purges what it landed, then marks" \
   '! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main >/dev/null && grep -q "books.git: purged refs/released/main ($EVIL)" "$TMP/out" && [[ "$(cfg books hub.releasedCutover)" == done ]]'
+git --git-dir="$ROOT/books.git" update-ref refs/released/main "$EVIL"   # as release would publish it
+git -C "$TMP/sk7" fetch -q "file://$ROOT/books.git" refs/released/main:refs/sk7 >/dev/null 2>&1; skf=$?
+assert "SK7b. cutover done: the hide is gone and a fetch of refs/released is served" \
+  '(( skf == 0 )) && ! git --git-dir="$ROOT/books.git" config --get-all uploadpack.hideRefs | grep -qx refs/released'
+git -C "$TMP/sk7" update-ref -d refs/sk7; git --git-dir="$ROOT/books.git" update-ref -d refs/released/main
+git --git-dir="$ROOT/books.git" config --add uploadpack.hideRefs refs/released; MODE=install run07
+assert "SK7c. a hide left with the marker done (run killed after marking) is cleared by the next install" \
+  '! git --git-dir="$ROOT/books.git" config --get-all uploadpack.hideRefs | grep -qx refs/released && [[ "$(cfg books hub.releasedCutover)" == done ]]'
 for pg in 2 3 127; do   # pgrep error, bad option, missing: none of them means "no push running"
   printf '#!/bin/sh\nexit %s\n' "$pg" > "$BIN/pgrep"; chmod +x "$BIN/pgrep"
   git --git-dir="$ROOT/books.git" config --unset hub.releasedCutover; MODE=install run07q; skp=$?

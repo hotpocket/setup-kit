@@ -156,6 +156,7 @@ hub_released_unmark_all() {
     v="$(hub_git --git-dir="$dir" config --get --default unset hub.releasedCutover)" \
       || { hub_fail "git-hub: $name.git: cannot read its config to clear hub.releasedCutover"; rc=1; continue; }
     [[ "$v" == done ]] || continue
+    hub_released_hide "$name" "$dir" || { rc=1; continue; }
     if hub_git --git-dir="$dir" config --unset hub.releasedCutover; then
       log "bare repo $name.git: update hook replaced; released-ref cutover will run again"
     else hub_fail "git-hub: $name.git: clear hub.releasedCutover"; rc=1; fi
@@ -202,6 +203,22 @@ hub_released_safe() {
     && git --git-dir="$1" config --get-all receive.hideRefs 2>/dev/null | grep -qx refs/released
 }
 
+# hub_released_hide / hub_released_unhide <name> <bare>: uploadpack.hideRefs=
+# refs/released, held whenever the cutover marker isn't done. receive.hideRefs
+# hides it from pushers only; this keeps fetches (autopull) from seeing a ref an
+# in-flight push landed before the cutover finished. Local reads are unaffected.
+hub_released_hide() {
+  git --git-dir="$2" config --get-all uploadpack.hideRefs 2>/dev/null | grep -qx refs/released && return 0
+  hub_git --git-dir="$2" config --add uploadpack.hideRefs refs/released \
+    || { hub_fail "git-hub: $1.git: cannot hide refs/released from fetches"; return 1; }
+}
+hub_released_unhide() {
+  git --git-dir="$2" config --get-all uploadpack.hideRefs 2>/dev/null | grep -qx refs/released || return 0
+  hub_git --git-dir="$2" config --unset-all uploadpack.hideRefs '^refs/released$' \
+    || { hub_fail "git-hub: $1.git: cannot unhide refs/released"; return 1; }
+  log "bare repo $1.git: refs/released served to fetches (cutover done)"
+}
+
 # hub_released_purge <name> <bare>: delete every refs/released/* (each logged with its sha).
 hub_released_purge() {
   local name="$1" dir="$2" list sha ref
@@ -226,6 +243,7 @@ hub_repo_ensure() {
     warn "bare repo $name.git missing ($slug)"
     (( INSTALL )) || return 0
     do_or_say hub_git init -q --bare --shared=group -b main "$dir" || { hub_fail "git-hub: init $name.git"; return 1; }
+    hub_released_hide "$name" "$dir" || return 1
   fi
   # Released-ref cutover (components/git-hub.md): the update hook, then the
   # guard, then purge every refs/released/* (pushable before the guard, so not
@@ -234,7 +252,10 @@ hub_repo_ensure() {
   local marker=hub.releasedCutover ref sha list why
   if [[ "$(git --git-dir="$dir" config --get "$marker" 2>/dev/null)" == done ]] && ! hub_released_safe "$dir"; then
     warn "bare repo $name.git: released-ref guard drifted; cutover must run again"
-    if (( INSTALL )); then hub_git --git-dir="$dir" config --unset "$marker" || { hub_fail "git-hub: $name.git: clear $marker"; return 1; }; fi
+    if (( INSTALL )); then
+      hub_released_hide "$name" "$dir" || return 1
+      hub_git --git-dir="$dir" config --unset "$marker" || { hub_fail "git-hub: $name.git: clear $marker"; return 1; }
+    fi
   fi
   for k in "${!want[@]}"; do
     v="$(git --git-dir="$dir" config --get "$k" 2>/dev/null)"
@@ -252,6 +273,7 @@ hub_repo_ensure() {
     # already past its hook checks can still land one, so wait for every
     # receive-pack the hub user runs to exit, then purge what landed. New pushes
     # meet the update hook (looked up at update time) and are refused.
+    hub_released_hide "$name" "$dir" || return 1
     hub_released_purge "$name" "$dir" || return 1
     why="$(hub_receive_quiet)" || { hub_fail "git-hub: $name.git: $why; cutover not finished, run the install again"; return 1; }
     hub_released_purge "$name" "$dir" || return 1
@@ -259,6 +281,11 @@ hub_repo_ensure() {
       || { hub_fail "git-hub: $name.git: refs/released not empty after purge"; return 1; }
     hub_git --git-dir="$dir" config "$marker" done || { hub_fail "git-hub: $name.git: set $marker"; return 1; }
     log "bare repo $name.git: released-ref cutover done"
+  fi
+  # Fetches see refs/released only on a repo whose cutover is done (also clears
+  # a hide left by a run killed between the marker and here).
+  if (( INSTALL )) && [[ "$(git --git-dir="$dir" config --get "$marker" 2>/dev/null)" == done ]]; then
+    hub_released_unhide "$name" "$dir" || return 1
   fi
   (( drift && INSTALL )) && log "bare repo $name.git: receive policy set"
   [[ -f "$dir/HEAD" ]] && ok "bare repo $name.git${want[hub.upstream]:+ → ${want[hub.upstream]}}"
