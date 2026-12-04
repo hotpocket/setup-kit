@@ -1,7 +1,8 @@
 #!/bin/bash
 # git-hub — the human's side of the hub (components/git-hub.md).
 #
-#   git-hub token-set               seal a fine-grained GitHub token from the tty
+#   git-hub token-set [owner]       seal a fine-grained GitHub token from the tty
+#                                   (owner: used only for that GitHub owner's repos)
 #   git-hub gate                    restricted SSH review entry (SSH_ORIGINAL_COMMAND)
 #   git-hub relay                   send remote requests to the standing review thread
 #   git-hub status                  per repo/branch: forwarded to GitHub or not
@@ -68,16 +69,36 @@ cmd_status() {
 # YubiKey in reach — Brandon drives the hub box remotely. It rides in the env as
 # an http header: never argv (ps shows argv), never output. No file: the ssh
 # upstream and the human's own key, as before.
+# A fine-grained token covers one GitHub owner. An owner with its own sealed
+# token (<stem>.<owner>.cred, from `git-hub token-set <owner>`) uses only that
+# one: a token that will not decrypt fails closed, never falls back. Every other
+# GitHub upstream uses the default stem.
 TOKEN_FILE="$GIT_HUB_TOKEN_FILE"
+OWNER_RE='^[a-z0-9]([a-z0-9-]{0,37}[a-z0-9])?$'
+up_owner() {  # up_owner <upstream>: its GitHub owner in lower case, or nothing
+  local o
+  case "$1" in git@github.com:*) o="${1#git@github.com:}" ;; https://github.com/*) o="${1#https://github.com/}" ;; *) return 0 ;; esac
+  o="${o%%/*}"; o="${o,,}"
+  [[ "$o" =~ $OWNER_RE ]] && echo "$o"
+  return 0
+}
+token_stem() {  # token_stem <upstream>: the token stem this upstream authenticates with
+  local o; o="$(up_owner "$1")"
+  if [[ -n "$o" && ( -e "$TOKEN_FILE.$o.cred" || -L "$TOKEN_FILE.$o.cred" ) ]]; then echo "$TOKEN_FILE.$o"; else echo "$TOKEN_FILE"; fi
+}
+cred_name() {  # the name sealed into a stem's credential: a blob copied to another owner's stem will not decrypt
+  if [[ "$1" == "$TOKEN_FILE" ]]; then echo hub-forward-token; else echo "hub-forward-token.${1##*.}"; fi
+}
 up_git() {  # up_git <bare> <upstream> <push|fetch|ls-remote> <args...>
   set +x  # a token must never reach xtrace, including its encoded header
-  local d="$1" up="$2" verb="$3" token=""; shift 3
-  if [[ -e "$TOKEN_FILE.cred" ]]; then
-    token="$(systemd-creds decrypt --user --name=hub-forward-token "$TOKEN_FILE.cred" - 2>/dev/null)" \
-      || { echo "git-hub: cannot decrypt sealed forward token; run git-hub token-set" >&2; return 1; }
+  local d="$1" up="$2" verb="$3" token="" stem owner; shift 3
+  stem="$(token_stem "$up")"; [[ "$stem" == "$TOKEN_FILE" ]] && owner="" || owner=" ${stem##*.}"
+  if [[ -n "$owner" || -e "$stem.cred" ]]; then   # an owner's token, once chosen, must decrypt: even a dangling link fails
+    token="$(systemd-creds decrypt --user --name="$(cred_name "$stem")" "$stem.cred" - 2>/dev/null)" \
+      || { echo "git-hub: cannot decrypt sealed forward token; run git-hub token-set$owner" >&2; return 1; }
     [[ "$token" == github_pat_* && "$token" =~ ^[A-Za-z0-9_]+$ ]] \
-      || { echo "git-hub: sealed forward token is invalid; run git-hub token-set" >&2; return 1; }
-  elif [[ -s "$TOKEN_FILE" ]]; then
+      || { echo "git-hub: sealed forward token is invalid; run git-hub token-set$owner" >&2; return 1; }
+  elif [[ "$stem" == "$TOKEN_FILE" && -s "$TOKEN_FILE" ]]; then
     token="$(head -1 "$TOKEN_FILE")" || return 1
   fi
   if [[ -n "$token" && ( "$up" == git@github.com:* || "$up" == https://github.com/* ) ]]; then
@@ -106,6 +127,13 @@ push_up() {  # one outcome per push, whether manual, content or reviewed
 
 cmd_token_set() {
   set +x
+  local owner="${1:-}" stem="$TOKEN_FILE"
+  (( $# <= 1 )) || { echo "usage: git-hub token-set [owner]" >&2; return 2; }
+  if [[ -n "$owner" ]]; then
+    owner="${owner,,}"
+    [[ "$owner" =~ $OWNER_RE ]] || { echo "git-hub: '$1' is not a GitHub owner name" >&2; return 2; }
+    stem="$TOKEN_FILE.$owner"
+  fi
   [[ -t 0 ]] || { echo "git-hub: token-set requires a tty" >&2; return 2; }
   command -v systemd-creds >/dev/null || { echo "git-hub: install systemd-creds with user-scoped credentials" >&2; return 1; }
   [[ "$(systemd-analyze has-tpm2 2>/dev/null | head -1)" == yes ]] \
@@ -118,43 +146,46 @@ cmd_token_set() {
   [[ "$expiry" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ && "$(date -u -d "$expiry" +%F 2>/dev/null)" == "$expiry" ]] \
     || { echo "git-hub: invalid expiry date; use YYYY-MM-DD" >&2; return 2; }
   [[ "$expiry" > "$(date +%F)" ]] || { echo "git-hub: expiry date must be in the future" >&2; return 2; }
+  # verify against an upstream this token will serve: the owner's, or one with no token of its own
   d=""; up=""
   for e in $GIT_HUB_REPOS; do
     e="${e%%:*}"; d="$(bare "${e##*/}")"
     up="$(hg "$d" config --get hub.upstream 2>/dev/null)"
-    [[ "$up" == git@github.com:* || "$up" == https://github.com/* ]] && break
+    if [[ -n "$owner" ]]; then [[ "$(up_owner "$up")" == "$owner" ]] && break
+    else [[ -n "$(up_owner "$up")" && "$(token_stem "$up")" == "$TOKEN_FILE" ]] && break; fi
     up=""
   done
-  [[ -n "$up" ]] || { echo "git-hub: no GitHub hub upstream available to verify the token" >&2; return 1; }
-  ( umask 077; mkdir -p "$(dirname "$TOKEN_FILE")" ) || return 1
-  tmp="$(mktemp "$TOKEN_FILE.cred.tmp.XXXXXX")" || return 1
+  [[ -n "$up" ]] || { echo "git-hub: no GitHub hub upstream${owner:+ under $owner} available to verify the token" >&2; return 1; }
+  ( umask 077; mkdir -p "$(dirname "$stem")" ) || return 1
+  tmp="$(mktemp "$stem.cred.tmp.XXXXXX")" || return 1
   # Only ciphertext is written. A killed conversion leaves an unusable temp blob.
-  if ! printf '%s' "$token" | systemd-creds encrypt --user --name=hub-forward-token --with-key=host+tpm2 - "$tmp" 2>/dev/null; then
+  if ! printf '%s' "$token" | systemd-creds encrypt --user --name="$(cred_name "$stem")" --with-key=host+tpm2 - "$tmp" 2>/dev/null; then
     rm -f "$tmp"; echo "git-hub: token sealing failed; previous token kept" >&2; return 1
   fi
-  if ! round="$(systemd-creds decrypt --user --name=hub-forward-token "$tmp" - 2>/dev/null)" || [[ "$round" != "$token" ]]; then
+  if ! round="$(systemd-creds decrypt --user --name="$(cred_name "$stem")" "$tmp" - 2>/dev/null)" || [[ "$round" != "$token" ]]; then
     rm -f "$tmp"; echo "git-hub: token round-trip failed; previous token kept" >&2; return 1
   fi
-  chmod 600 "$tmp" && mv -f "$tmp" "$TOKEN_FILE.cred" || { rm -f "$tmp"; return 1; }
-  ( umask 077; atomic "$TOKEN_FILE.expires" "$expiry" ) || return 1
+  chmod 600 "$tmp" && mv -f "$tmp" "$stem.cred" || { rm -f "$tmp"; return 1; }
+  ( umask 077; atomic "$stem.expires" "$expiry" ) || return 1
   if up_git "$d" "$up" ls-remote HEAD >/dev/null 2>&1; then
     echo "git-hub: sealed token installed; GitHub read-only check ok"
   else
-    echo "git-hub: sealed token installed; GitHub check failed; check access/network and retry token-set" >&2; return 1
+    echo "git-hub: sealed token installed; GitHub check failed; check access/network and retry git-hub token-set${owner:+ $owner}" >&2; return 1
   fi
 }
 
 cmd_forward() {
-  local name="${1:?usage: git-hub forward <name> [branch]}" only="${2:-}" d up b sha rc=0
+  local name="${1:?usage: git-hub forward <name> [branch]}" only="${2:-}" d up b sha rc=0 stem
   known "$name" || { echo "git-hub: $name is not in git_hub_repos" >&2; return 2; }
   held "$name" && { echo "git-hub: $name is held (git_hub_hold) -- not forwarding" >&2; return 1; }
   hub_review_only "$name" && { echo "$name is review-only and is never forwarded. Use git-hub release $name $only instead." >&2; return 1; }
   hub_review_all "$name" && { echo "$name is review-all: only a reviewed sha leaves. Run git-hub release, then git-hub verdict $name <sha> pass." >&2; return 1; }
   d="$(bare "$name")"; up="$(hg "$d" config --get hub.upstream)"
   [[ -n "$up" ]] || { echo "git-hub: $name.git has no hub.upstream" >&2; return 2; }
+  stem="$(token_stem "$up")"
   while read -r b sha; do
     [[ -n "$only" && "$b" != "$only" ]] && continue
-    echo "$name $b ${sha:0:9} → $up$([[ ( -s "$TOKEN_FILE" || -e "$TOKEN_FILE.cred" ) && "$up" == git@github.com:* ]] && echo " (token)")"
+    echo "$name $b ${sha:0:9} → $up$([[ ( -s "$stem" || -e "$stem.cred" ) && "$up" == git@github.com:* ]] && echo " (token)")"
     # no --force, ever: a non-fast-forward is refused upstream and merged by hand
     if push_up "$d" "$up" "refs/heads/$b:refs/heads/$b" manual; then
       atomic "$STATE/$name/$b" "$sha" || return 1   # b may hold a slash: atomic makes its own parent
@@ -826,7 +857,7 @@ ${body#*$'\n'}" >/dev/null 2>&1 8>&-; then
 }
 
 case "${1:-status}" in
-  token-set) cmd_token_set ;;
+  token-set) shift; cmd_token_set "$@" ;;
   gate) cmd_gate ;;
   relay) cmd_relay ;;
   status)  cmd_status ;;
@@ -834,6 +865,6 @@ case "${1:-status}" in
   stage)   shift; cmd_stage "$@" ;;
   release) cmd_release ;;
   verdict) shift; cmd_verdict "$@" ;;
-  -h|--help|help) sed -n '2,16p' "$SELF" | sed 's/^# \{0,1\}//' ;;
+  -h|--help|help) sed -n '2,17p' "$SELF" | sed 's/^# \{0,1\}//' ;;
   *) echo "git-hub: unknown command '$1' (status | forward | stage | release | verdict | token-set | gate | relay)" >&2; exit 2 ;;
 esac

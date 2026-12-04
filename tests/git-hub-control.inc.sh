@@ -13,18 +13,19 @@ CONF="$SL/role/host.conf"; export CONF
 printf '%s\n' "git_hub_repos=acme/books" "git_hub_root=$ROOT" "git_hub_user=$ME" > "$CONF"
 cat > "$BIN/systemd-creds" <<'S'
 #!/bin/bash
-verb=$1; shift; [[ "$1" == --user && "$2" == --name=hub-forward-token ]] || exit 1
-shift 2
+# Like systemd-creds, the name is sealed in: decrypting under another name fails.
+verb=$1; shift; [[ "$1" == --user && "$2" == --name=hub-forward-token* ]] || exit 1
+name=${2#--name=}; shift 2
 case "$verb" in
  encrypt)
    [[ $# == 3 && "$1" == --with-key=host+tpm2 && "$2" == - ]] || exit 64
    printf '%s\n' "$1" > "$TMP/last-seal-key"; shift
    [[ ! -e "$TMP/encrypt-fail" ]] || exit 1
-   { printf 'sealed:'; base64 -w0; } > "$2" ;;
+   { printf 'sealed:%s:' "$name"; base64 -w0; } > "$2" ;;
  decrypt) [[ ! -e "$TMP/decrypt-fail" ]] || exit 1
-   v=$(cat "$1"); [[ "$v" == sealed:* ]] || exit 1
+   v=$(cat "$1"); [[ "$v" == "sealed:$name:"* ]] || exit 1
    [[ ! -e "$TMP/roundtrip-fail" ]] || { echo different; exit; }
-   printf '%s' "${v#sealed:}" | base64 -d ;;
+   printf '%s' "${v#"sealed:$name:"}" | base64 -d ;;
 esac
 S
 cat > "$BIN/systemd-analyze" <<'S'
@@ -33,14 +34,17 @@ cat > "$BIN/systemd-analyze" <<'S'
 S
 cat > "$BIN/git" <<'S'
 #!/bin/bash
-args=(); github=0
-for a; do
-  if [[ "$a" == https://github.com/acme/books.git ]]; then a="file://$GH/acme/books.git"; github=1; fi
+args=(); want="" slug=""
+for a; do   # each GitHub owner accepts only its own token
+  case "$a" in
+    https://github.com/acme/books.git) a="file://$GH/acme/books.git"; want="$TEST_TOKEN"; slug=acme/books ;;
+    https://github.com/partner/deck.git) a="file://$GH/partner/deck.git"; want="$TEST_TOKEN_PARTNER"; slug=partner/deck ;;
+  esac
   args+=("$a")
 done
-if (( github )); then
-  [[ "${GIT_CONFIG_KEY_0:-}" == http.https://github.com/.extraHeader && "${GIT_CONFIG_VALUE_0:-}" == "Authorization: Basic $(printf 'x-access-token:%s' "$TEST_TOKEN" | base64 -w0)" ]] || exit 97
-  echo authenticated >> "$TMP/auth.calls"
+if [[ -n "$want" ]]; then
+  [[ "${GIT_CONFIG_KEY_0:-}" == http.https://github.com/.extraHeader && "${GIT_CONFIG_VALUE_0:-}" == "Authorization: Basic $(printf 'x-access-token:%s' "$want" | base64 -w0)" ]] || exit 97
+  echo "authenticated $slug" >> "$TMP/auth.calls"
   [[ ! -e "$TMP/github-down" ]] || exit 1
 fi
 exec /usr/bin/git "${args[@]}"
@@ -68,14 +72,14 @@ if [[ "$1" == pending ]]; then cat "$TMP/pending"; exit; fi
 HOST_CONF="${GATE_HOST_CONF:-$HOST_CONF}" SSH_ORIGINAL_COMMAND="$*" exec bash "$KIT_DIR/components/git-hub/git-hub" gate
 S
 chmod +x "$BIN/"*
-export KIT_DIR TEST_TOKEN=github_pat_synthetic_control_test_value
+export KIT_DIR TEST_TOKEN=github_pat_synthetic_control_test_value TEST_TOKEN_PARTNER=github_pat_synthetic_partner_test_value
 ccli() { env PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SL" \
   bash "$KIT_DIR/components/git-hub/git-hub" "$@" > "$TMP/out" 2>&1; }
 clib() { env PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SL" \
   bash -c 'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=$1; shift; "$@"' _ "$@" > "$TMP/out" 2>&1; }
 gate() { SSH_ORIGINAL_COMMAND="$1" ccli gate; }
 ctok() { env PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SL" \
-  python3 "$KIT_DIR/tests/git-hub-tty.py" "$1" "$2" > "$TMP/out" 2>&1; }
+  python3 "$KIT_DIR/tests/git-hub-tty.py" "$@" > "$TMP/out" 2>&1; }
 ctouch() { mkdir -p "$(dirname "$GIT_HOME/books/$1")"; echo "${2:-test}" > "$GIT_HOME/books/$1"; \
   git -C "$GIT_HOME/books" add .; git -C "$GIT_HOME/books" commit -q -m "$1"; git -C "$GIT_HOME/books" push -q "$ROOT/books.git" main; }
 TOK="$HH/.config/setup-kit/hub-forward-token"; RS="$HH/.local/state/git-hub/release"; RLOG="$HH/.local/state/git-hub/release.log"
@@ -107,6 +111,40 @@ assert 'S09. bad blob fails closed despite plaintext fallback' '(( rc != 0 )) &&
 rm "$TOK"; ctok "$TEST_TOKEN" 2099-01-01
 clib 0 hub_token_check
 assert 'S10. doctor reads sealed-token expiry' 'grep -q "forward token valid until 2099-01-01" "$TMP/out"'
+# A fine-grained token covers one owner: a second owner gets its own sealed token.
+git init -q --bare -b main "$ROOT/deck.git"; mkdir -p "$GH/partner"; git init -q --bare -b main "$GH/partner/deck.git"
+git -C "$GIT_HOME/books" push -q "$ROOT/deck.git" "$base:refs/heads/main"; git -C "$GIT_HOME/books" push -q "$GH/partner/deck.git" "$base:refs/heads/main"
+git --git-dir="$ROOT/deck.git" config hub.upstream git@github.com:partner/deck.git
+echo 'git_hub_repos="acme/books partner/deck"' >> "$CONF"
+ccli token-set 'bad/owner' </dev/null; rc=$?; cp "$TMP/out" "$TMP/bad-owner.out"; ccli token-set partner extra </dev/null; rc2=$?
+assert 'S10a. token-set refuses a bad owner name and extra arguments before reading anything' \
+  '(( rc == 2 && rc2 == 2 )) && grep -q "not a GitHub owner name" "$TMP/bad-owner.out" && grep -q usage "$TMP/out" && [[ -z "$(find "$(dirname "$TOK")" -name "*partner*" -o -name "*owner*")" ]]'
+default_seal=$(sha256sum "$TOK.cred"); auth_before=$(wc -l < "$TMP/auth.calls")
+ctok "$TEST_TOKEN_PARTNER" 2099-03-01 Partner; rc=$?
+assert 'S10b. token-set <owner> seals beside the default, verified against that owner'"'"'s upstream' \
+  '(( rc == 0 )) && [[ "$(stat -c %a "$TOK.partner.cred")" == 600 && "$(cat "$TOK.partner.expires")" == 2099-03-01 && "$(sha256sum "$TOK.cred")" == "$default_seal" && "$(wc -l < "$TMP/auth.calls")" -gt "$auth_before" ]] && ! grep -RFq "$TEST_TOKEN_PARTNER" "$HH" "$TMP/out"'
+deck_sha=$(git -C "$GIT_HOME/books" commit-tree -p "$base" -m deck "$(git -C "$GIT_HOME/books" rev-parse "$base^{tree}")")
+git -C "$GIT_HOME/books" push -q "$ROOT/deck.git" "$deck_sha:refs/heads/main"
+ccli forward deck main; rc=$?; ccli forward books main; rc2=$?
+assert 'S10c. each upstream forwards with its own owner'"'"'s token' \
+  '(( rc == 0 && rc2 == 0 )) && [[ "$(git --git-dir="$GH/partner/deck.git" rev-parse main)" == "$deck_sha" ]]'
+cp "$TOK.partner.cred" "$TMP/partner.cred"; cp "$TOK.cred" "$TOK.partner.cred"
+auth_before=$(wc -l < "$TMP/auth.calls"); ccli forward deck main; rc=$?
+assert 'S10d. an owner token that will not decrypt fails closed, never falling back to the default' \
+  '(( rc != 0 )) && grep -q "token-set partner" "$TMP/out" && [[ "$(wc -l < "$TMP/auth.calls")" == "$auth_before" ]]'
+ln -sf "$TMP/no-such.cred" "$TOK.partner.cred"
+auth_before=$(wc -l < "$TMP/auth.calls"); ccli forward deck main; rc=$?
+assert 'S10d2. a dangling owner token link fails closed too, never pushing unauthenticated' \
+  '(( rc != 0 )) && grep -q "token-set partner" "$TMP/out" && [[ "$(wc -l < "$TMP/auth.calls")" == "$auth_before" ]]'
+rm -f "$TOK.partner.cred"; cp "$TMP/partner.cred" "$TOK.partner.cred"
+clib 0 hub_token_check
+assert 'S10e. doctor reads every owner token'"'"'s expiry' \
+  'grep -q "forward token valid until 2099-01-01" "$TMP/out" && grep -q "forward token (partner) valid until 2099-03-01" "$TMP/out"'
+echo 'git_hub_repos="partner/deck acme/books"' >> "$CONF"
+ctok "$TEST_TOKEN" 2099-01-01; rc=$?
+assert 'S10f. default token-set verifies against an upstream it serves, not one with its own token' \
+  '(( rc == 0 )) && grep -q "GitHub read-only check ok" "$TMP/out" && [[ "$(tail -1 "$TMP/auth.calls")" == "authenticated acme/books" ]]'
+rm -f "$TOK".partner.*; echo git_hub_repos=acme/books >> "$CONF"
 rm "$TOK.cred" "$TOK.expires"; git --git-dir="$ROOT/books.git" config hub.upstream "file://$GH/acme/books.git"
 # Source the CLI through its real entry, then call its internal push seam to inject forbidden refspecs.
 cpush() { env PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SL" \

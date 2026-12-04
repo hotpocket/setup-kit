@@ -8,7 +8,7 @@ import sys
 import time
 
 master, slave = pty.openpty()
-p = subprocess.Popen(["bash", os.environ["KIT_DIR"] + "/components/git-hub/git-hub", "token-set"],
+p = subprocess.Popen(["bash", os.environ["KIT_DIR"] + "/components/git-hub/git-hub", "token-set", *sys.argv[3:]],
                      stdin=slave, stdout=slave, stderr=slave)
 os.close(slave)
 out = b""

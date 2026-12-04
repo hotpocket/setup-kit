@@ -54,7 +54,7 @@ bare repo is `<basename>.git`; `owner/repo` is its GitHub upstream; `:path` is w
 | `git_hub_content` | hub | `name=glob,glob ...` — paths (bash globs, `*` crosses `/`) that forward without review, beyond `vault/*` `docs/*`. |
 | `git_hub_rule_prose` | hub | `name=glob,glob ...` — rule-prose paths (same glob rules as `git_hub_content`). Release review still gates them and gets Sol, but on files changed only by commits carrying the `Rule-change-approved` trailer (a worker's claim that Brandon approved the rule change), Sol's non-security findings become notes for `git_hub_rules_lobby`, never a reject or a fix request, once the reviewer has found Brandon's own typed yes behind the trailer's thread link; otherwise they are reviewed as usual and Fable is told. A file another commit in the range touches, or a merge resolves, is reviewed normally; whole-history reviews never get it. |
 | `git_hub_rules_lobby` | hub | `server:<thread id>` that receives those notes, one message per release. Either key unset: no carve-out. |
-| `git_hub_forward_token` | hub | default `~/.config/setup-kit/hub-forward-token`: a fine-grained PAT (Contents read/write) `forward` uses over https when present. Its expiry date goes beside it in `<token>.expires` (one `YYYY-MM-DD` line, not secret); the doctor warns `git_hub_token_warn_days` (default 21) ahead, and names a token with no recorded expiry. |
+| `git_hub_forward_token` | hub | default `~/.config/setup-kit/hub-forward-token`: a fine-grained PAT (Contents read/write) `forward` uses over https when present. Its expiry date goes beside it in `<token>.expires` (one `YYYY-MM-DD` line, not secret); the doctor warns `git_hub_token_warn_days` (default 21) ahead, and names a token with no recorded expiry. A repo whose GitHub owner has its own sealed token, `<token>.<owner>.cred` (`git-hub token-set <owner>`), uses that one instead. |
 | `git_hub_deploy` | hub | `name=command ...` — what `git-hub stage <name>` tells the human to run. Printed, never run. |
 
 ## Authentication: worker → hub
@@ -281,6 +281,15 @@ ssh -t control@<hub> git-hub token-set
 ```
 
 Enter a fine-grained `github_pat_` token and its expiry date, `YYYY-MM-DD`.
+
+A fine-grained token covers one GitHub owner. For repos under another owner,
+`git-hub token-set <owner>` seals a second token at `<token>.<owner>.cred`
+(credential name `hub-forward-token.<owner>`, expiry in `<token>.<owner>.expires`)
+and verifies it against a hub upstream under that owner. Every push, fetch and
+`ls-remote` to an upstream under that owner then uses only that token: one that
+cannot decrypt fails closed and never falls back to the default. Upstreams under
+any other owner keep the default token, and a default `token-set` verifies
+against one of those. The doctor checks each token's expiry.
 The command requires a tty, disables token echo, requires TPM2 and seals through
 `systemd-creds encrypt --user --name=hub-forward-token --with-key=host+tpm2`.
 Only ciphertext reaches disk, at `<token>.cred`, mode 600. It proves a decrypt

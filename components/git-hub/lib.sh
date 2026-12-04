@@ -333,34 +333,45 @@ hub_keys_ensure() {
   log "wrote $ak from $pushers"
 }
 
-# hub_token_check: the forward token's expiry, read from <token>.expires (one
+# hub_token_check: each forward token's expiry, read from <token>.expires (one
 # YYYY-MM-DD line, not secret; GitHub sets the date when the token is made).
+# The default stem and every owner token beside it (<stem>.<owner>.cred).
 # Warns git_hub_token_warn_days ahead, so a forward never first fails on the day.
 hub_token_check() {
-  local e forwarding=0
+  local e forwarding=0 stem
   for e in $GIT_HUB_REPOS; do
     e="${e%%:*}"; hub_review_only "${e##*/}" || forwarding=1
   done
   (( forwarding )) || return 0
-  local tok="$GIT_HUB_TOKEN_FILE" exp="$GIT_HUB_TOKEN_FILE.expires" d days
+  hub_token_check_one "$GIT_HUB_TOKEN_FILE" ""
+  for stem in "$GIT_HUB_TOKEN_FILE".*.cred; do
+    [[ -e "$stem" ]] || continue
+    stem="${stem%.cred}"; hub_token_check_one "$stem" "${stem##*.}"
+  done
+}
+hub_token_check_one() {  # <stem> <owner, empty for the default>
+  local tok="$1" exp="$1.expires" what="git-hub forward token${2:+ ($2)}" d days fix
+  # an owner token is only ever sealed; the plaintext stem is the default's legacy form
+  if [[ -n "$2" ]]; then fix="run git-hub token-set $2"
+  else fix="run git-hub token-set for a sealed token, or replace ${tok/#$HOME/\~} and update ${exp/#$HOME/\~}"; fi
   local warn_days; warn_days="$(conf_get git_hub_token_warn_days 21)"
   [[ -s "$tok" || -e "$tok.cred" ]] || return 0
   if [[ ! -s "$exp" ]]; then
-    warn "git-hub forward token: expiry unknown — write its expiry date (YYYY-MM-DD, from GitHub's token page) to ${exp/#$HOME/\~}"
+    warn "$what: expiry unknown — write its expiry date (YYYY-MM-DD, from GitHub's token page) to ${exp/#$HOME/\~}"
     return 0
   fi
   d="$(head -1 "$exp")"
   if [[ ! "$d" =~ ^[0-9]{4}-[0-9]{2}-[0-9]{2}$ ]] || ! date -u -d "$d" +%s >/dev/null 2>&1; then
-    warn "git-hub forward token: ${exp/#$HOME/\~} is not a date (want one YYYY-MM-DD line; contents not shown, they may be secret)"; return 0
+    warn "$what: ${exp/#$HOME/\~} is not a date (want one YYYY-MM-DD line; contents not shown, they may be secret)"; return 0
   fi
   # both as UTC midnights: local midnights straddling DST are 23 or 25 h apart
   days=$(( ($(date -u -d "$d" +%s) - $(date -u -d "$(date +%F)" +%s)) / 86400 ))
   if (( days < 0 )); then
-    warn "git-hub forward token EXPIRED $d ($(( -days )) days ago) — forwards to GitHub fail while it stays. Make a new token (fine-grained, Contents read/write), run git-hub token-set for a sealed token, or replace ${tok/#$HOME/\~} and update ${exp/#$HOME/\~}"
+    warn "$what EXPIRED $d ($(( -days )) days ago) — forwards to GitHub fail while it stays. Make a new token (fine-grained, Contents read/write), $fix"
   elif (( days <= warn_days )); then
-    warn "git-hub forward token expires $d ($days days) — make a new token (fine-grained, Contents read/write), run git-hub token-set for a sealed token, or replace ${tok/#$HOME/\~} and update ${exp/#$HOME/\~}"
+    warn "$what expires $d ($days days) — make a new token (fine-grained, Contents read/write), $fix"
   else
-    ok "git-hub forward token valid until $d ($days days)"
+    ok "$what valid until $d ($days days)"
   fi
 }
 
