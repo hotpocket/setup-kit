@@ -125,7 +125,12 @@ assert 'CO62. project-add refused for an issue in another repository (only the r
   '(( CRC == 2 )) && grep -q "not an issue or pull request in" "$CT/stderr" && ! creq "any(\"addProjectV2ItemById\" in str(x[\"body\"]) for x in r)"'
 cg project-set '{"item_id":"PVTI_1","field_id":"PVTSSF_2","option_id":"f75ad846","ok":"'$OK'"}'
 assert 'CO11. project-set: fixed single-select updateProjectV2ItemFieldValue' \
-  '(( CRC == 0 )) && creq "\"singleSelectOptionId\" in r[0][\"body\"][\"query\"] and r[0][\"body\"][\"variables\"] == {\"p\": \"PVT_project1\", \"i\": \"PVTI_1\", \"f\": \"PVTSSF_2\", \"o\": \"f75ad846\"}"'
+  '(( CRC == 0 )) && creq "\"singleSelectOptionId\" in r[-1][\"body\"][\"query\"] and r[-1][\"body\"][\"variables\"] == {\"p\": \"PVT_project1\", \"i\": \"PVTI_1\", \"f\": \"PVTSSF_2\", \"o\": \"f75ad846\"}"'
+for item in PVTI_other PVTI_draft PVTI_board2; do
+  cg project-set '{"item_id":"'$item'","field_id":"PVTSSF_2","option_id":"f75ad846","ok":"'$OK'"}'
+  assert "CO63. project-set refused for $item (another repo, a draft, another board): nothing sent" \
+    '(( CRC == 2 )) && grep -q "is not an issue or pull request of" "$CT/stderr" && ! creq "any(\"updateProjectV2ItemFieldValue\" in str(x[\"body\"]) for x in r)"'
+done
 cg workflow-run '{"workflow":"ci.yml","ref":"develop","inputs":{"level":"full"},"ok":"'$OK'"}'
 assert 'CO12. workflow-run on the follow-only branch: dispatch' \
   '(( CRC == 0 )) && creq "r[-1][\"path\"] == \"$R/actions/workflows/ci.yml/dispatches\" and r[-1][\"body\"] == {\"ref\": \"develop\", \"inputs\": {\"level\": \"full\"}}" && logged "workflow-run ci.yml ref=develop sha=$CD"'

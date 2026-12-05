@@ -247,7 +247,6 @@ hub_repo_ensure() {
   hub_review_only "$name" || want[hub.upstream]="${GIT_HUB_UPSTREAM_BASE}${slug}.git"
   local follow; follow="$(hub_follow_branch "$name")"
   [[ -z "$follow" ]] || want[hub.followOnly]="$follow"   # the update hook refuses pushers this branch
-  [[ " $(conf_get git_hub_mirror '') " != *" $name "* ]] || want[fetch.fsckObjects]=true   # git-hub mirror checks it
   if [[ ! -f "$dir/HEAD" ]]; then
     warn "bare repo $name.git missing ($slug)"
     (( INSTALL )) || return 0

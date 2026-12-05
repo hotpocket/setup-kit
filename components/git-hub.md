@@ -293,7 +293,11 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
 - `git_hub_mirror="name ..."`: `git-hub mirror` every 15 minutes (`git-hub-mirror.timer`) reads GitHub with the
   sealed token and creates or fast-forwards hub branches; it never deletes or rewinds one, names a branch the hub is
   ahead of or diverged from, skips branches already in the default branch, and runs while held (it reviews and
-  forwards nothing). The repo needs `fetch.fsckObjects=true` (provisioning sets it; the mirror refuses without).
+  forwards nothing). Every fetch from GitHub into a hub repo (the mirror, pull request bases, release's
+  back-propagation) lands in a throwaway object directory with fsck on; its packs move in only when it succeeds.
+- A pull request verdict names its branch: `verdict <name> <sha> pass --branch=<branch> --sol=<task> --ok=...` or
+  `reject --branch=<branch> <line>`; only that branch's open review at that sha takes it, and a sha with an open pull
+  request review is refused without one.
 
 ## Courier
 

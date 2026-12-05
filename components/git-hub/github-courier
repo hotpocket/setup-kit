@@ -279,7 +279,7 @@ def base_ok(base, a):
 
 
 def reviewed(sha, a):
-    """The branch that reviewed.d/<sha> names: written only when a pass with Brandon's yes forwarded sha."""
+    """The branch that reviewed.d/<sha> names: written only by a review pass with Brandon's yes, before its push."""
     try:
         with open(os.path.join(a.reviewed, sha)) as f:
             words = f.readline().split()
@@ -449,8 +449,18 @@ def op_project_add(p, a, api):
     return f'content={p["content_id"]}', None, act
 
 
+ITEM = ('query($i: ID!) { node(id: $i) { __typename ... on ProjectV2Item { project { id } content { __typename '
+        '... on Issue { repository { nameWithOwner } } ... on PullRequest { repository { nameWithOwner } } } } } }')
+
+
 def op_project_set(p, a, api):
     pid = project(a)
+    node = api.graphql(ITEM, {'i': p['item_id']}).get('node') or {}
+    content = node.get('content') or {}
+    if node.get('__typename') != 'ProjectV2Item' or (node.get('project') or {}).get('id') != pid \
+            or content.get('__typename') not in ('Issue', 'PullRequest') \
+            or str((content.get('repository') or {}).get('nameWithOwner', '')).lower() != a.repo.lower():
+        refuse(f'item {p["item_id"]} is not an issue or pull request of {a.repo} on the configured project')
 
     def act():
         r = api.graphql(SET, {'p': pid, 'i': p['item_id'], 'f': p['field_id'], 'o': p['option_id']})

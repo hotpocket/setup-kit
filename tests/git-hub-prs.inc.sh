@@ -54,12 +54,12 @@ assert 'PR5. relay sends it once, keyed by repo and branch' \
 pcli relay
 assert 'PR6. a second relay run does not resend' '[[ "$(grep -c "Pull request branch review" "$TMP/relay.calls")" == 1 ]]'
 
-pgate "verdict deck $c1 pass --sol=task-1 'checked'"; rc=$?
+pgate "verdict deck $c1 pass --branch=feature/a --sol=task-1 'checked'"; rc=$?
 assert 'PR7. a pass without Brandon'"'"'s yes is refused; nothing forwarded' \
   '(( rc == 2 )) && grep -q "needs Brandon'"'"'s yes" "$TMP/out" && [[ -z "$(up_tip feature/a)" ]]'
-pgate "verdict deck $c1 pass --sol=task-1 --ok=th!x 'checked'"; rc=$?
+pgate "verdict deck $c1 pass --branch=feature/a --sol=task-1 --ok=th!x 'checked'"; rc=$?
 assert 'PR8. a malformed yes is refused at the gate' '(( rc == 2 )) && grep -q refused "$TMP/out" && [[ -z "$(up_tip feature/a)" ]]'
-pgate "verdict deck $c1 pass --sol=task-1 --ok=mcp:launch:abc/message:42 'checked the range'"; rc=$?
+pgate "verdict deck $c1 pass --branch=feature/a --sol=task-1 --ok=mcp:launch:abc/message:42 'checked the range'"; rc=$?
 assert 'PR9. a pass with his yes forwards exactly that sha to the same branch and records proof' \
   '(( rc == 0 )) && [[ "$(up_tip feature/a)" == "$c1" && "$(cat "$PRS/deck.reviewed.d/$c1")" == "feature/a mcp:launch:abc/message:42" && ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.lease" ]]'
 assert 'PR10. his yes is in release.log before the forward line' \
@@ -71,9 +71,9 @@ c2="$(pc c2)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
 c3="$(pc c3)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
 assert 'PR12. a newer push supersedes the open review; base is GitHub'"'"'s tip' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@a.request")" == "deck feature/a $c1 $c3" && "$(cut -d" " -f1 "$PRS/deck.pr/feature@a.lease")" == "$c3" ]]'
-pgate "verdict deck $c2 pass --sol=task-2 --ok=t/m 'late'"; rc=$?
+pgate "verdict deck $c2 pass --branch=feature/a --sol=task-2 --ok=t/m 'late'"; rc=$?
 assert 'PR13. a verdict on the superseded sha forwards nothing' '(( rc != 0 )) && [[ "$(up_tip feature/a)" == "$c1" ]]'
-pgate "verdict deck $c3 reject 'fails the gate'"; rc=$?; pcli release
+pgate "verdict deck $c3 reject --branch=feature/a 'fails the gate'"; rc=$?; pcli release
 assert 'PR14. a reject is recorded, its review closed, and not reopened for the same tip' \
   '(( rc == 0 )) && [[ -e "$PRS/deck.rejected.d/$c3" && ! -e "$PRS/deck.pr/feature@a.request" && "$(up_tip feature/a)" == "$c1" ]]'
 
@@ -113,7 +113,7 @@ echo 'git_hub_follow_only="deck=develop"' >> "$CONF"
 git -C "$W" push -q "$UPD" "$c10:refs/heads/develop"   # GitHub catches up: the hub's develop is on it again
 
 echo git_hub_hold=deck >> "$CONF"; rm -rf "$PRS/deck.pr"; pcli release; pgate pending; cp "$TMP/out" "$TMP/held-pending"
-pgate "verdict deck $c4 pass --sol=task-4 --ok=t/m 'held'"; rc=$?
+pgate "verdict deck $c4 pass --branch=feature/b --sol=task-4 --ok=t/m 'held'"; rc=$?
 assert 'PR23. held: no pull request review, nothing pending, no pass' \
   '[[ ! -e "$PRS/deck.pr" ]] && ! grep -q "^=== deck" "$TMP/held-pending" && (( rc != 0 )) && [[ -z "$(up_tip feature/b)" ]]'
 sed -i '/^git_hub_hold=/d' "$CONF"
@@ -122,7 +122,7 @@ pcli release
 assert 'PR29. GitHub moved past the hub (feature/a at a commit the hub lacked): its commits are fetched and the base found' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@b.request")" == "deck feature/b $c1 $c4" ]] && git --git-dir="$HUBD" cat-file -e "$c5^{commit}"'
 chmod 444 "$PLOG"
-pgate "verdict deck $c4 pass --sol=task-5 --ok=t/m 'log is read-only'"; rc=$?; chmod 644 "$PLOG"
+pgate "verdict deck $c4 pass --branch=feature/b --sol=task-5 --ok=t/m 'log is read-only'"; rc=$?; chmod 644 "$PLOG"
 assert 'PR27. his yes cannot reach release.log: nothing forwarded' \
   '(( rc != 0 )) && grep -q "cannot write release.log" "$TMP/out" && [[ -z "$(up_tip feature/b)" && -e "$PRS/deck.pr/feature@b.request" ]]'
 git -C "$W" checkout -q feature/b; c11="$(pc c11)"; git -C "$W" push -q "$HUBD" feature/b; pgate pending
@@ -141,25 +141,30 @@ assert 'PR40. the hub'"'"'s develop not on GitHub'"'"'s: no review is queued (it
 git --git-dir="$HUBD" update-ref refs/heads/develop "$saved"
 git -C "$W" checkout -q -b feature/s1 "$devtip"; s1="$(pc s1)"; git -C "$W" branch -q fix/s1 "$s1"
 git -C "$W" push -q "$HUBD" feature/s1 fix/s1; pcli release
-pgate "verdict deck $s1 pass --sol=task-6 --ok=noslash 'x'"; rc4=$?
+pgate "verdict deck $s1 pass --branch=feature/s1 --sol=task-6 --ok=noslash 'x'"; rc4=$?
 pgate "verdict deck $s1 pass --sol=task-6 --ok=t/m 'one commit, two branches'"; rc=$?
 assert 'PR31. a yes that is not <thread>/<message> is refused' '(( rc4 == 2 ))'
-assert 'PR32. one sha open on two branches: the pass is refused, nothing forwarded' \
-  '(( rc == 2 )) && grep -q "more than one branch" "$TMP/out" && [[ -z "$(up_tip feature/s1)" && -z "$(up_tip fix/s1)" ]]'
+assert 'PR32. a pass at a sha with an open pull request review must name its branch' \
+  '(( rc == 2 )) && grep -q "open pull request branch review: name it" "$TMP/out" && [[ -z "$(up_tip feature/s1)" && -z "$(up_tip fix/s1)" ]]'
+git -C "$W" checkout -q feature/s1; s2="$(pc s2)"; git -C "$W" push -q "$HUBD" feature/s1; pcli release
+pgate "verdict deck $s1 pass --branch=feature/s1 --sol=task-11 --ok=t/m 'yes for feature/s1'"; rcA=$?
+pgate "verdict deck $s1 pass --sol=task-11 --ok=t/m 'yes for feature/s1'"; rcN=$?
+assert 'PR42. A moved past X and re-leased, B open at X: a pass for A at X, named or not, forwards nothing (Fable)' \
+  '(( rcA == 2 && rcN == 2 )) && [[ -z "$(up_tip feature/s1)" && -z "$(up_tip fix/s1)" && ! -e "$PRS/deck.reviewed.d/$s1" ]]'
 git -C "$W" checkout -q -b feature/t "$devtip"; t1="$(pc t1)"; git -C "$W" push -q "$HUBD" feature/t; pcli release
 t2="$(pc t2)"; git -C "$W" push -q "$HUBD" feature/t
-pgate "verdict deck $t1 pass --sol=task-7 --ok=t/m 'before release saw the push'"; rc=$?
+pgate "verdict deck $t1 pass --branch=feature/t --sol=task-7 --ok=t/m 'before release saw the push'"; rc=$?
 assert 'PR33. a pass on a tip the branch has since moved past is refused before release runs' \
   '(( rc == 2 )) && grep -q "no longer the tip" "$TMP/out" && [[ -z "$(up_tip feature/t)" ]]'
 pcli release
 assert 'PR34. the brief runs the gate from GitHub'"'"'s develop, not from the range base' \
   'grep -q "gate as defined at ${devtip:0:9}" "$PRS/deck.pr/feature@t.request" && grep -q "${devtip:0:9} is the hub'"'"'s develop, on GitHub'"'"'s" "$PRS/deck.pr/feature@t.request"'
 read -r l1 _ l3 l4 _ < "$PRS/deck.pr/feature@t.lease"; echo "$l1 1 $l3 $l4 2" > "$PRS/deck.pr/feature@t.lease"; pcli release
-pgate "verdict deck $t2 pass --sol=task-8 --ok=t/m 'late yes'"; rc=$?
+pgate "verdict deck $t2 pass --branch=feature/t --sol=task-8 --ok=t/m 'late yes'"; rc=$?
 assert 'PR35. a review stuck after two windows keeps its request, and a late yes still passes it' \
   '(( rc == 0 )) && [[ "$(up_tip feature/t)" == "$t2" ]]'
 git -C "$W" checkout -q -b feature/w "$devtip"; w1="$(pc w1)"; git -C "$W" push -q "$HUBD" feature/w; pcli release
-touch "$TMP/github-down"; pgate "verdict deck $w1 pass --sol=task-9 --ok=t/m 'push fails'"; rc=$?; rm -f "$TMP/github-down"
+touch "$TMP/github-down"; pgate "verdict deck $w1 pass --branch=feature/w --sol=task-9 --ok=t/m 'push fails'"; rc=$?; rm -f "$TMP/github-down"
 assert 'PR36. the proof of review is on disk before the push (a failed push leaves it, forwards nothing)' \
   '(( rc != 0 )) && [[ "$(cat "$PRS/deck.reviewed.d/$w1")" == "feature/w t/m" && -z "$(up_tip feature/w)" ]]'
 cp "$CONF" "$CONF.keep"; sed -i '/^git_hub_pr_branches=/d; /^git_hub_follow_only=/d' "$CONF"; pcli forward deck develop; rc=$?; mv "$CONF.keep" "$CONF"
@@ -169,7 +174,7 @@ git -C "$W" checkout -q -b "$long" "$devtip"; pc l1 > /dev/null; git -C "$W" pus
 assert 'PR38. a branch name over 200 characters is named and skipped, other reviews unaffected' \
   'grep -q "over 200 characters -- not forwarded" "$TMP/out" && [[ -z "$(ls "$PRS/deck.pr" | grep xxxxx)" ]]'
 git -C "$W" checkout -q feature/w; pc w2 > /dev/null; git -C "$W" push -q "$HUBD" feature/w; git -C "$W" push -q "$HUBD" "$w1:refs/heads/feature/w-alt"; pcli release
-pgate "verdict deck $w1 pass --sol=task-10 --ok=t/m 'same commit, other branch'"; rc=$?
+pgate "verdict deck $w1 pass --branch=feature/w-alt --sol=task-10 --ok=t/m 'same commit, other branch'"; rc=$?
 assert 'PR39. a sha already passed for one branch is not passed again for another' \
   '(( rc == 2 )) && grep -q "already passed review as feature/w" "$TMP/out" && [[ -z "$(up_tip feature/w-alt)" ]]'
 
@@ -199,9 +204,6 @@ git -C "$W" checkout -q develop; git -C "$W" push -q "$UPD" "$c9:refs/heads/deve
 git -C "$W" checkout -q -b feature/m "$c9"; m1="$(pc m1)"; git -C "$W" push -q "$UPD" feature/m
 git -C "$W" push -q "$UPD" "$c8:refs/heads/merged/x"
 mtip() { git --git-dir="$M" rev-parse -q --verify "refs/heads/$1"; }
-pcli mirror; rc=$?
-assert 'MR1. no fetch.fsckObjects on the hub repo: refused, nothing written' '(( rc != 0 )) && grep -q "fetch.fsckObjects" "$TMP/out" && [[ -z "$(git --git-dir="$M" for-each-ref refs/heads)" ]]'
-git --git-dir="$M" config fetch.fsckObjects true
 pcli mirror; rc=$?
 assert 'MR2. held repo: branches created from GitHub, the default branch first; one already in it is not' \
   '(( rc == 0 )) && [[ "$(mtip develop)" == "$(up_tip develop)" && "$(mtip feature/m)" == "$m1" && "$(mtip feature/a)" == "$c5" && -z "$(mtip merged/x)" ]] && [[ ! -e "$HH/.local/state/git-hub/release/deck.pr" && ! -e "$HH/.local/state/git-hub/release/deck.request" ]]'
@@ -236,6 +238,14 @@ git -C "$W" checkout -q -b gh-r "$c9"; r2="$(pc r2)"; git -C "$W" push -q "$UPD"
 fake="$(git -C "$W" commit-tree "$r2^{tree}" -p "$r1" -m fake)"; git -C "$W" push -q "$M" "$fake:refs/heads/feature/fake"
 git --git-dir="$M" update-ref "refs/replace/$r2" "$fake"; pcli mirror
 assert 'MR11. a planted replacement ref cannot make a divergent GitHub branch look like a fast-forward' '[[ "$(mtip feature/r)" == "$r1" ]]'
+# Fable's reproduction: a blob mirrored under a harmless name, then renamed to .gitmodules with a hostile url
+git -C "$W" checkout -q -b feature/evil "$c9"
+printf '[submodule "x"]\n\tpath = x\n\turl = -u./payload\n' > "$W/harmless"; git -C "$W" add harmless
+git -C "$W" commit -q -m e1; e1="$(git -C "$W" rev-parse HEAD)"; git -C "$W" push -q "$UPD" feature/evil; pcli mirror
+git -C "$W" mv harmless .gitmodules; git -C "$W" commit -q -m e2; e2="$(git -C "$W" rev-parse HEAD)"
+git -C "$W" push -q "$UPD" feature/evil; pcli mirror; rc1=$?; pcli mirror; rc2=$?
+assert 'MR12. a fetch that fails fsck keeps nothing: two runs later the branch has not moved and the commit is absent' \
+  '[[ "$(mtip feature/evil)" == "$e1" ]] && (( rc1 != 0 && rc2 != 0 )) && ! git --git-dir="$M" cat-file -e "$e2" 2>/dev/null && [[ -z "$(ls -d "$M"/objects/git-hub-quarantine.* 2>/dev/null)" ]]'
 
 HH="${PS_SAVE[0]}" ROOT="${PS_SAVE[1]}" GH="${PS_SAVE[2]}" GIT_HOME="${PS_SAVE[3]}" CONF="${PS_SAVE[4]}"
 export HH ROOT GH GIT_HOME CONF

@@ -108,6 +108,13 @@ class H(BaseHTTPRequestHandler):
             if 'markPullRequestReadyForReview' in q:
                 return self.answer(200, {'data': {'markPullRequestReadyForReview': {'pullRequest': {
                     'number': 7, 'isDraft': False, 'url': url + '/pull/7'}}}})
+            if 'node(id: $i)' in q:
+                items = {'PVTI_1': ('PVT_project1', 'Issue', REPO_NAME), 'PVTI_other': ('PVT_project1', 'Issue', 'acme/other'),
+                         'PVTI_draft': ('PVT_project1', 'DraftIssue', None), 'PVTI_board2': ('PVT_board2', 'Issue', REPO_NAME)}
+                it = items.get(v['i'])
+                node = it and {'__typename': 'ProjectV2Item', 'project': {'id': it[0]},
+                               'content': {'__typename': it[1], **({'repository': {'nameWithOwner': it[2]}} if it[2] else {})}}
+                return self.answer(200, {'data': {'node': node}})
             if 'node(id: $c)' in q:
                 home = {'I_issue9': ('Issue', REPO_NAME), 'I_elsewhere': ('Issue', 'acme/other')}.get(v['c'])
                 return self.answer(200, {'data': {'node': home and {'__typename': home[0],
