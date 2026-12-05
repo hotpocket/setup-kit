@@ -5,5 +5,12 @@
 # is refused here, whatever receive.hideRefs says.
 case "$1" in
   refs/released*) echo "hub: $1 is written only by the release run; push refused" >&2; exit 1 ;;
+  refs/replace/*) echo "hub: replacement refs would change what reviews and the mirror see; push refused" >&2; exit 1 ;;
 esac
+# hub.followOnly (git_hub_follow_only): that branch moves only with GitHub, through git-hub's update-ref on the hub
+# itself (which runs no hook). Every push to it is refused; work goes on a pull request branch.
+follow="$(git config --get hub.followOnly 2>/dev/null)"
+if [[ -n "$follow" && "$1" == "refs/heads/$follow" ]]; then
+  echo "hub: $follow follows GitHub here; push your work to a feature/ or fix/ branch and open a pull request" >&2; exit 1
+fi
 exit 0

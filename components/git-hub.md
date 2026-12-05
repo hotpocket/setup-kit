@@ -238,6 +238,7 @@ The forced command reads only `SSH_ORIGINAL_COMMAND`. It accepts:
 - `verdict <name> <sha> pass --sol=<task-id>|--sol=limit "<line>"`.
 - `verdict <name> <sha> reject "<line>"`.
 - `git-upload-pack '<name>.git'`: read-only clone/fetch of a configured repo.
+- `github <name> <op>`, a JSON payload on stdin: the courier, below.
 
 Names must be configured repo basenames. Verdict SHAs are 7–40 lowercase hex
 characters. Reasons support shell-style quoting, with no evaluation; shell
@@ -269,6 +270,93 @@ request intact. A pass forwards exactly its SHA using fast-forward-only push.
 `git-hub stage <name> <sha>` on the reviewer fetches through `git-hub-gate`
 and retains the dirty-tree, divergence and exact-reviewed-SHA refusals.
 It prints the deployment command; it never runs it.
+
+## Pull request branches, follow-only default branch, mirror
+
+For a repo whose work lands through pull requests on GitHub (code-d-if/coclient), not through the hub's main:
+
+- `git_hub_follow_only="name=branch"`: the hub's default branch (provisioning sets HEAD and `hub.followOnly`). The
+  update hook refuses pushes to it over ssh ("open a pull request"); release never forwards it and only follows
+  GitHub (back-propagation, the mirror). A pass on it forwards nothing.
+- `git_hub_pr_branches="name=glob,glob"`: each matching branch whose tip GitHub lacks gets its own review through
+  the gate (gate mode only), the range being everything GitHub lacks: base is the merge base with a GitHub branch
+  tip that leaves the fewest commits (GitHub's newer commits are fetched, objects only, to find it). A newer push
+  supersedes the open review; a branch diverged from GitHub's is named and waits for a merge. `pending` headers carry
+  the branch (`=== name sha issued branch`) and the relay keys its state by `name@branch`. A pass forwards exactly the
+  reviewed sha to the same branch name, fast-forward or create; never forced, never deleted. Manual `forward` refuses.
+  State: `release/<name>.pr/<branch with / as @>.{request,lease,stuck}`.
+- `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --sol=<task>
+  --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it. The yes is fsynced into
+  `release.log` before the push (no log line, no forward), and a pull request branch pass writes
+  `release/<name>.reviewed.d/<sha>` (`<branch> <ok>`), the courier's only proof of review. No content path for these
+  repos: every forward is a reviewed pass.
+- `git_hub_mirror="name ..."`: `git-hub mirror` every 15 minutes (`git-hub-mirror.timer`) reads GitHub with the
+  sealed token and creates or fast-forwards hub branches; it never deletes or rewinds one, names a branch the hub is
+  ahead of or diverged from, skips branches already in the default branch, and runs while held (it reviews and
+  forwards nothing). The repo needs `fetch.fsckObjects=true` (provisioning sets it; the mirror refuses without).
+
+## Courier
+
+The control box holds the sealed fine-grained token and runs scripts only. Agents on other boxes ask it to
+make a fixed set of GitHub API calls on a served repo; the agents write all the text, the box only posts it:
+
+```sh
+ssh git-hub-gate github coclient pr-open < payload.json
+```
+
+`components/git-hub/github-courier` (Python stdlib, `python3 -I`) validates the payload and makes the calls;
+`git-hub` keeps config, hold, release lock and log. The repo slug comes from the hub's `hub.upstream`, never
+the caller. Output: a small JSON result (`number`, `html_url`, `state`, `merged`, `sha` as relevant), or the
+body for `get`. Errors: one line on stderr, exit 2 refused, 1 GitHub or network failure; never the token or
+the payload's text.
+
+| Op | Payload (`?` optional) | Rule |
+| --- | --- | --- |
+| `pr-open` | `head base title body draft` | head matches `git_hub_pr_branches`, and its GitHub sha is a reviewed pass of that branch |
+| `pr-edit` | `number title? body? base? state?` | `state` open or closed |
+| `pr-ready` | `number` | fixed GraphQL `markPullRequestReadyForReview` |
+| `pr-merge` | `number sha method title? message?` | below |
+| `comment` | `number body` | |
+| `pr-review-comment` | `number body` | event COMMENT only |
+| `issue-open` | `title body labels?` | |
+| `issue-edit` | `number title? body? state? labels?` | |
+| `status` | `sha state context description? target_url?` | sha is a reviewed pass; context starts with `git_hub_status_prefix` |
+| `project-add` | `content_id` | fixed GraphQL `addProjectV2ItemById` on the configured project |
+| `project-set` | `item_id field_id option_id` | fixed GraphQL single-select `updateProjectV2ItemFieldValue` |
+| `workflow-run` | `workflow ref inputs?` | workflow in `git_hub_workflows`; ref is the follow-only branch or a branch whose GitHub sha is a reviewed pass of it |
+| `run-rerun` | `run_id` | only a run whose event is `pull_request` |
+| `get` | `path` | read: `/repos/<owner>/<repo>[/<path>][?k=v&...]`, that repo only; no `..` or `%` |
+
+Every op but `get` needs `ok`: Brandon's yes as `<thread id>/<message id>` (format-checked against the verdict
+`--ok` rule). Before the write, under the release lock, one line goes to `release.log` with fsync (op, target,
+sha, ok; never the text); a failed log write refuses. The write then re-runs every check and refuses if
+the line would differ. A hold (`git_hub_hold`) refuses every op but `get`.
+
+A reviewed pass is `release/<name>.reviewed.d/<sha>`, written only when a pull request branch review passed
+with Brandon's yes and forwarded that sha; it names the branch. Nothing else counts: the forward mark
+`<name>/<branch>` does not.
+
+A merge is `merge` or `squash`, never rebase. Under the lock it reads the pull request and requires: open; head
+repo is the upstream itself, not a fork; head branch is the one `reviewed.d/<sha>` names; head sha is the
+payload's `sha`; base in `git_hub_pr_bases`. It merges with GitHub's `sha` guard. No auto-merge, merge queue
+or update-branch; no workflow enable or disable; no tags.
+
+Unknown keys, repeated keys, wrong types and over-long fields are refused: title 256 bytes, body and message
+65536, description 140, payload 256 KB. Every title, body, message, description, label, context, URL and
+workflow input is checked against `git_hub_text_deny`: whole words or phrases, any case. Unset, no text is
+posted. The token is decrypted the way forwarding decrypts it (an owner's token must decrypt) and reaches the
+courier in its environment, never argv. Requests go only to `git_hub_api_url`; redirects are never followed,
+and there is no proxy. Responses are capped at 1 MB and 30 seconds.
+
+| Key | Box | Meaning |
+| --- | --- | --- |
+| `git_hub_courier` | hub | Space-separated repo basenames the courier serves. |
+| `git_hub_pr_bases` | hub | `name=branch,branch ...`: allowed pull request bases, checked at open, edit and merge. |
+| `git_hub_status_prefix` | hub | Commit status contexts must start with this, so a status cannot pose as CI. Unset: no statuses. |
+| `git_hub_workflows` | hub | `name=file.yml,file.yml ...`: workflows `workflow-run` may dispatch. |
+| `git_hub_project` | hub | `name=<project node id>`: the one Project for `project-add` and `project-set`. |
+| `git_hub_text_deny` | hub | Comma list of terms no posted text may contain. |
+| `git_hub_api_url` | hub | Default `https://api.github.com`; `http` only to loopback, for tests. |
 
 ## Sealed GitHub token
 

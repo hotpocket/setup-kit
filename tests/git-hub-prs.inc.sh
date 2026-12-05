@@ -1,0 +1,242 @@
+# shellcheck shell=bash disable=SC2034
+# Sourced by test-git-hub.sh after git-hub-control.inc.sh (reuses its fakes in $TMP/control/bin).
+# Pull request branches (git_hub_pr_branches), the follow-only default branch (git_hub_follow_only) and
+# Brandon's yes on every pass (git_hub_needs_ok), on a hub in gate mode.
+PS_SAVE=("$HH" "$ROOT" "$GH" "$GIT_HOME" "$CONF" "${SSH_CONNECTION-}")
+unset SSH_CONNECTION   # dev-run arrives over ssh; local pushes here are the hub's own, PR1 sets it on purpose
+SP="$TMP/prs"; mkdir -p "$SP/home" "$SP/role" "$SP/up/partner"
+export HH="$SP/home" ROOT="$SP/hub" GH="$SP/up" GIT_HOME="$SP/clones"
+PB="$TMP/control/bin"
+CONF="$SP/role/host.conf"; export CONF
+W="$SP/work"; UPD="$GH/partner/deck.git"; HUBD="$ROOT/deck.git"
+git init -q --bare -b develop "$UPD"; git init -q -b develop "$W"
+mkdir -p "$ROOT/.hooks"; cp "$KIT_DIR/components/git-hub/update" "$ROOT/.hooks/update"; chmod +x "$ROOT/.hooks/update"
+git init -q --bare -b develop "$HUBD"
+git --git-dir="$HUBD" config hub.upstream git@github.com:partner/deck.git
+git --git-dir="$HUBD" config hub.followOnly develop
+git --git-dir="$HUBD" config receive.denyNonFastForwards true
+pc() { git -C "$W" commit -q --allow-empty -m "$1"; git -C "$W" rev-parse HEAD; }
+c0="$(pc c0)"; git -C "$W" push -q "$UPD" develop; git -C "$W" push -q "$HUBD" develop
+git --git-dir="$HUBD" config core.hooksPath "$ROOT/.hooks"
+hub_develop() {  # the hub's own write to its follow-only branch (update-ref runs no hook)
+  git -C "$W" push -q "$HUBD" "$1:refs/heads/zz-objects" && git --git-dir="$HUBD" update-ref refs/heads/develop "$1"
+}
+printf '%s\n' "git_hub_repos=partner/deck" "git_hub_root=$ROOT" "git_hub_user=$ME" git_hub_review_via=gate \
+  'git_hub_pr_branches="deck=feature/*,fix/*"' 'git_hub_follow_only="deck=develop"' git_hub_needs_ok=deck \
+  git_hub_gate=control.lan git_hub_review_thread=beast-vm:reviews > "$CONF"
+mkdir -p "$HH/.config/setup-kit"
+printf 'sealed:hub-forward-token.partner:%s' "$(printf %s "$TEST_TOKEN_PARTNER" | base64 -w0)" > "$HH/.config/setup-kit/hub-forward-token.partner.cred"
+pcli() { env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" \
+  bash "$KIT_DIR/components/git-hub/git-hub" "$@" > "$TMP/out" 2>&1; }
+pgate() { SSH_ORIGINAL_COMMAND="$1" pcli gate; }
+PRS="$HH/.local/state/git-hub/release"; PLOG="$HH/.local/state/git-hub/release.log"
+up_tip() { git --git-dir="$UPD" rev-parse -q --verify "refs/heads/$1"; }
+
+# follow-only: the update hook refuses pushers the default branch, nothing else
+c1="$(git -C "$W" checkout -q -b feature/a && pc c1)"
+SSH_CONNECTION="10.0.0.9 1 10.0.0.3 22" git -C "$W" push -q "$HUBD" "$c1:refs/heads/develop" > "$TMP/out" 2>&1; rc=$?
+SSH_CONNECTION="10.0.0.9 1 10.0.0.3 22" git -C "$W" push -q "$HUBD" feature/a > "$TMP/out2" 2>&1; rc2=$?
+git -C "$W" push -q "$HUBD" "$c1:refs/heads/develop" > "$TMP/out3" 2>&1; rc3=$?
+assert 'PR1. follow-only default branch refuses any pushed update, over ssh or not; a pull request branch lands' \
+  '(( rc != 0 && rc3 != 0 && rc2 == 0 )) && grep -q "follows GitHub here" "$TMP/out" && grep -q "follows GitHub here" "$TMP/out3" && [[ "$(git --git-dir="$HUBD" rev-parse develop)" == "$c0" ]]'
+
+pcli release
+assert 'PR2. release queues a pull request branch review over what GitHub lacks; nothing forwarded' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@a.request")" == "deck feature/a $c0 $c1" && "$(cut -d" " -f3 "$PRS/deck.pr/feature@a.lease")" == gate && -z "$(up_tip feature/a)" ]] && grep -q "pull request branch review queued" "$PLOG"'
+assert 'PR3. its brief names the branch, the exact forward and Brandon'"'"'s yes' \
+  'grep -q "Pull request branch review: deck feature/a" "$PRS/deck.pr/feature@a.request" && grep -q "forwards exactly $c1 to GitHub'"'"'s feature/a" "$PRS/deck.pr/feature@a.request" && grep -q -- "--ok=<thread id>/<message id>" "$PRS/deck.pr/feature@a.request" && grep -q "names both" "$PRS/deck.pr/feature@a.request"'
+pgate pending; cp "$TMP/out" "$TMP/pending"; issued="$(cut -d" " -f4 "$PRS/deck.pr/feature@a.lease")"
+assert 'PR4. gate pending serves it with the branch in the header' \
+  'grep -qx "=== deck $c1 $issued feature/a" "$TMP/out" && grep -qx "deck feature/a $c0 $c1" "$TMP/out" && tail -1 "$TMP/out" | grep -q "pending complete"'
+rm -f "$TMP/relay.calls"; pcli relay
+assert 'PR5. relay sends it once, keyed by repo and branch' \
+  'grep -q "Pull request branch review: deck feature/a" "$TMP/relay.calls" && [[ "$(cat "$HH/.local/state/git-hub/relay/deck@feature@a")" == "$c1 $issued" ]]'
+pcli relay
+assert 'PR6. a second relay run does not resend' '[[ "$(grep -c "Pull request branch review" "$TMP/relay.calls")" == 1 ]]'
+
+pgate "verdict deck $c1 pass --sol=task-1 'checked'"; rc=$?
+assert 'PR7. a pass without Brandon'"'"'s yes is refused; nothing forwarded' \
+  '(( rc == 2 )) && grep -q "needs Brandon'"'"'s yes" "$TMP/out" && [[ -z "$(up_tip feature/a)" ]]'
+pgate "verdict deck $c1 pass --sol=task-1 --ok=th!x 'checked'"; rc=$?
+assert 'PR8. a malformed yes is refused at the gate' '(( rc == 2 )) && grep -q refused "$TMP/out" && [[ -z "$(up_tip feature/a)" ]]'
+pgate "verdict deck $c1 pass --sol=task-1 --ok=mcp:launch:abc/message:42 'checked the range'"; rc=$?
+assert 'PR9. a pass with his yes forwards exactly that sha to the same branch and records proof' \
+  '(( rc == 0 )) && [[ "$(up_tip feature/a)" == "$c1" && "$(cat "$PRS/deck.reviewed.d/$c1")" == "feature/a mcp:launch:abc/message:42" && ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.lease" ]]'
+assert 'PR10. his yes is in release.log before the forward line' \
+  'y="$(grep -n "forwarding pull request branch on Brandon'"'"'s yes mcp:launch:abc/message:42" "$PLOG" | head -1 | cut -d: -f1)"; f="$(grep -n "feature/a ${c1:0:9}: forwarded" "$PLOG" | head -1 | cut -d: -f1)"; [[ -n "$y" && -n "$f" ]] && (( y < f ))'
+pcli release
+assert 'PR11. GitHub equal to the hub: no new review' '[[ ! -e "$PRS/deck.pr/feature@a.request" ]]'
+
+c2="$(pc c2)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
+c3="$(pc c3)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
+assert 'PR12. a newer push supersedes the open review; base is GitHub'"'"'s tip' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@a.request")" == "deck feature/a $c1 $c3" && "$(cut -d" " -f1 "$PRS/deck.pr/feature@a.lease")" == "$c3" ]]'
+pgate "verdict deck $c2 pass --sol=task-2 --ok=t/m 'late'"; rc=$?
+assert 'PR13. a verdict on the superseded sha forwards nothing' '(( rc != 0 )) && [[ "$(up_tip feature/a)" == "$c1" ]]'
+pgate "verdict deck $c3 reject 'fails the gate'"; rc=$?; pcli release
+assert 'PR14. a reject is recorded, its review closed, and not reopened for the same tip' \
+  '(( rc == 0 )) && [[ -e "$PRS/deck.rejected.d/$c3" && ! -e "$PRS/deck.pr/feature@a.request" && "$(up_tip feature/a)" == "$c1" ]]'
+
+git -C "$W" checkout -q -b feature/b "$c1"; c4="$(pc c4)"; git -C "$W" push -q "$HUBD" feature/b; pcli release
+assert 'PR15. a stacked branch is reviewed from the GitHub tip it extends' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@b.request")" == "deck feature/b $c1 $c4" ]]'
+assert 'PR41. a stacked branch'"'"'s brief reruns failures at the trusted develop, never at the range base' \
+  'grep -q "rerun at ${c0:0:9}" "$PRS/deck.pr/feature@b.request" && ! grep -q "at ${c1:0:9}; only failures" "$PRS/deck.pr/feature@b.request"'
+
+git -C "$W" checkout -q -b gh-side "$c1"; c5="$(pc c5)"; git -C "$W" push -q "$UPD" "$c5:refs/heads/feature/a"
+git -C "$W" checkout -q feature/a; c6="$(pc c6)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
+assert 'PR16. diverged from GitHub: named, not reviewed' \
+  'grep -q "feature/a: hub ${c6:0:9} and GitHub ${c5:0:9} diverged" "$TMP/out" && [[ ! -e "$PRS/deck.pr/feature@a.request" ]]'
+
+git -C "$W" checkout -q -b other/x "$c0"; c7="$(pc c7)"; git -C "$W" push -q "$HUBD" other/x; pcli release
+assert 'PR17. a branch outside the globs is never reviewed' '[[ -z "$(ls "$PRS/deck.pr" | grep other)" ]]'
+
+pcli forward deck feature/b; rc=$?
+assert 'PR18. manual forward refused for a pull request repo' '(( rc != 0 )) && grep -q "only reviewed pull request branches leave" "$TMP/out" && [[ -z "$(up_tip feature/b)" ]]'
+
+# the default branch only follows GitHub: behind is back-propagated, ahead is never forwarded
+git -C "$W" checkout -q develop; c8="$(pc c8)"; git -C "$W" push -q "$UPD" develop; pcli release
+assert 'PR19. GitHub ahead on the default branch: the hub follows' '[[ "$(git --git-dir="$HUBD" rev-parse develop)" == "$c8" ]]'
+c9="$(pc c9)"; hub_develop "$c9"; pcli release
+assert 'PR20. hub ahead on the default branch (a local write): never forwarded' \
+  'grep -q "follows GitHub; hub ${c9:0:9} is not on GitHub -- never forwarded" "$TMP/out" && [[ "$(up_tip develop)" == "$c8" ]]'
+pgate "verdict deck $c9 pass --sol=task-3 --ok=t/m 'main path'"; rc=$?
+assert 'PR21. a pass on the follow-only default branch forwards nothing' '(( rc == 2 )) && [[ "$(up_tip develop)" == "$c8" ]]'
+
+# needs_ok: no content path, even for docs-only changes (Fable, 2026-12-05)
+sed -i '/^git_hub_follow_only=/d' "$CONF"
+git -C "$W" push -q "$UPD" "$c9:refs/heads/develop"; mkdir -p "$W/docs"; echo note > "$W/docs/n.md"; git -C "$W" add docs
+git -C "$W" commit -q -m docs; c10="$(git -C "$W" rev-parse HEAD)"; hub_develop "$c10"; pcli release
+assert 'PR22. needs-ok repo: a docs-only range is reviewed, never forwarded as content' \
+  '[[ "$(up_tip develop)" == "$c9" && "$(head -1 "$PRS/deck.request")" == "deck develop $c9 $c10" ]]'
+echo 'git_hub_follow_only="deck=develop"' >> "$CONF"
+git -C "$W" push -q "$UPD" "$c10:refs/heads/develop"   # GitHub catches up: the hub's develop is on it again
+
+echo git_hub_hold=deck >> "$CONF"; rm -rf "$PRS/deck.pr"; pcli release; pgate pending; cp "$TMP/out" "$TMP/held-pending"
+pgate "verdict deck $c4 pass --sol=task-4 --ok=t/m 'held'"; rc=$?
+assert 'PR23. held: no pull request review, nothing pending, no pass' \
+  '[[ ! -e "$PRS/deck.pr" ]] && ! grep -q "^=== deck" "$TMP/held-pending" && (( rc != 0 )) && [[ -z "$(up_tip feature/b)" ]]'
+sed -i '/^git_hub_hold=/d' "$CONF"
+
+pcli release
+assert 'PR29. GitHub moved past the hub (feature/a at a commit the hub lacked): its commits are fetched and the base found' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@b.request")" == "deck feature/b $c1 $c4" ]] && git --git-dir="$HUBD" cat-file -e "$c5^{commit}"'
+chmod 444 "$PLOG"
+pgate "verdict deck $c4 pass --sol=task-5 --ok=t/m 'log is read-only'"; rc=$?; chmod 644 "$PLOG"
+assert 'PR27. his yes cannot reach release.log: nothing forwarded' \
+  '(( rc != 0 )) && grep -q "cannot write release.log" "$TMP/out" && [[ -z "$(up_tip feature/b)" && -e "$PRS/deck.pr/feature@b.request" ]]'
+git -C "$W" checkout -q feature/b; c11="$(pc c11)"; git -C "$W" push -q "$HUBD" feature/b; pgate pending
+assert 'PR28. pending skips a review whose branch has moved on since (release not yet run)' \
+  '! grep -q "^=== deck $c4 " "$TMP/out" && tail -1 "$TMP/out" | grep -q "pending complete"'
+
+# Sol r1 fixes
+git -C "$W" push -q "$HUBD" "$c0:refs/replace/$c1" > "$TMP/out" 2>&1; rc=$?
+assert 'PR30. the hub refuses replacement refs' '(( rc != 0 )) && grep -q "replacement refs" "$TMP/out" && [[ -z "$(git --git-dir="$HUBD" for-each-ref refs/replace)" ]]'
+devtip="$(up_tip develop)"
+# the hub's develop ahead of GitHub's (never happens with the mirror; planted here): reviews wait, none queued
+git -C "$W" checkout -q -b feature/v "$devtip"; v1="$(pc v1)"; git -C "$W" push -q "$HUBD" feature/v
+saved="$(git --git-dir="$HUBD" rev-parse develop)"; hub_develop "$v1"; pcli release
+assert 'PR40. the hub'"'"'s develop not on GitHub'"'"'s: no review is queued (its gate could not be trusted)' \
+  'grep -q "pull request branches wait for the mirror" "$TMP/out" && [[ ! -e "$PRS/deck.pr/feature@v.request" ]]'
+git --git-dir="$HUBD" update-ref refs/heads/develop "$saved"
+git -C "$W" checkout -q -b feature/s1 "$devtip"; s1="$(pc s1)"; git -C "$W" branch -q fix/s1 "$s1"
+git -C "$W" push -q "$HUBD" feature/s1 fix/s1; pcli release
+pgate "verdict deck $s1 pass --sol=task-6 --ok=noslash 'x'"; rc4=$?
+pgate "verdict deck $s1 pass --sol=task-6 --ok=t/m 'one commit, two branches'"; rc=$?
+assert 'PR31. a yes that is not <thread>/<message> is refused' '(( rc4 == 2 ))'
+assert 'PR32. one sha open on two branches: the pass is refused, nothing forwarded' \
+  '(( rc == 2 )) && grep -q "more than one branch" "$TMP/out" && [[ -z "$(up_tip feature/s1)" && -z "$(up_tip fix/s1)" ]]'
+git -C "$W" checkout -q -b feature/t "$devtip"; t1="$(pc t1)"; git -C "$W" push -q "$HUBD" feature/t; pcli release
+t2="$(pc t2)"; git -C "$W" push -q "$HUBD" feature/t
+pgate "verdict deck $t1 pass --sol=task-7 --ok=t/m 'before release saw the push'"; rc=$?
+assert 'PR33. a pass on a tip the branch has since moved past is refused before release runs' \
+  '(( rc == 2 )) && grep -q "no longer the tip" "$TMP/out" && [[ -z "$(up_tip feature/t)" ]]'
+pcli release
+assert 'PR34. the brief runs the gate from GitHub'"'"'s develop, not from the range base' \
+  'grep -q "gate as defined at ${devtip:0:9}" "$PRS/deck.pr/feature@t.request" && grep -q "${devtip:0:9} is the hub'"'"'s develop, on GitHub'"'"'s" "$PRS/deck.pr/feature@t.request"'
+read -r l1 _ l3 l4 _ < "$PRS/deck.pr/feature@t.lease"; echo "$l1 1 $l3 $l4 2" > "$PRS/deck.pr/feature@t.lease"; pcli release
+pgate "verdict deck $t2 pass --sol=task-8 --ok=t/m 'late yes'"; rc=$?
+assert 'PR35. a review stuck after two windows keeps its request, and a late yes still passes it' \
+  '(( rc == 0 )) && [[ "$(up_tip feature/t)" == "$t2" ]]'
+git -C "$W" checkout -q -b feature/w "$devtip"; w1="$(pc w1)"; git -C "$W" push -q "$HUBD" feature/w; pcli release
+touch "$TMP/github-down"; pgate "verdict deck $w1 pass --sol=task-9 --ok=t/m 'push fails'"; rc=$?; rm -f "$TMP/github-down"
+assert 'PR36. the proof of review is on disk before the push (a failed push leaves it, forwards nothing)' \
+  '(( rc != 0 )) && [[ "$(cat "$PRS/deck.reviewed.d/$w1")" == "feature/w t/m" && -z "$(up_tip feature/w)" ]]'
+cp "$CONF" "$CONF.keep"; sed -i '/^git_hub_pr_branches=/d; /^git_hub_follow_only=/d' "$CONF"; pcli forward deck develop; rc=$?; mv "$CONF.keep" "$CONF"
+assert 'PR37. needs-ok alone refuses a manual forward' '(( rc != 0 )) && grep -q "only reviewed" "$TMP/out"'
+long="feature/$(printf 'x%.0s' {1..60})/$(printf 'y%.0s' {1..60})/$(printf 'z%.0s' {1..90})"
+git -C "$W" checkout -q -b "$long" "$devtip"; pc l1 > /dev/null; git -C "$W" push -q "$HUBD" "$long"; pcli release
+assert 'PR38. a branch name over 200 characters is named and skipped, other reviews unaffected' \
+  'grep -q "over 200 characters -- not forwarded" "$TMP/out" && [[ -z "$(ls "$PRS/deck.pr" | grep xxxxx)" ]]'
+git -C "$W" checkout -q feature/w; pc w2 > /dev/null; git -C "$W" push -q "$HUBD" feature/w; git -C "$W" push -q "$HUBD" "$w1:refs/heads/feature/w-alt"; pcli release
+pgate "verdict deck $w1 pass --sol=task-10 --ok=t/m 'same commit, other branch'"; rc=$?
+assert 'PR39. a sha already passed for one branch is not passed again for another' \
+  '(( rc == 2 )) && grep -q "already passed review as feature/w" "$TMP/out" && [[ -z "$(up_tip feature/w-alt)" ]]'
+
+# provisioning: follow-only sets the hub's default branch and the hook's marker; dropping it clears the marker
+git init -q --bare -b main "$ROOT/fresh.git"
+echo 'git_hub_follow_only="deck=develop fresh=develop"' >> "$CONF"
+env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" bash -c \
+  'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=0; hub_repo_ensure fresh partner/fresh' > "$TMP/out" 2>&1
+assert 'PR24. check reports a follow-only repo whose default branch or marker is wrong, changes nothing' \
+  'grep -q "default branch is not develop" "$TMP/out" && grep -q "hub.followOnly is" "$TMP/out" && [[ "$(git --git-dir="$ROOT/fresh.git" symbolic-ref HEAD)" == refs/heads/main ]]'
+env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" bash -c \
+  'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=1; hub_hook_ensure; hub_repo_ensure fresh partner/fresh' > "$TMP/out" 2>&1
+assert 'PR25. install sets the default branch and the marker' \
+  '[[ "$(git --git-dir="$ROOT/fresh.git" symbolic-ref HEAD)" == refs/heads/develop && "$(git --git-dir="$ROOT/fresh.git" config hub.followOnly)" == develop ]]'
+sed -i '/^git_hub_follow_only=/d' "$CONF"
+env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" bash -c \
+  'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=1; hub_repo_ensure fresh partner/fresh' > "$TMP/out" 2>&1
+assert 'PR26. a repo no longer follow-only loses the marker' '[[ -z "$(git --git-dir="$ROOT/fresh.git" config hub.followOnly)" ]]'
+
+# git-hub mirror (B3): GitHub -> a fresh hub, create or fast-forward only, never delete or rewind, runs while held
+R2="$SP/hub2"; M="$R2/deck.git"; mkdir -p "$R2"; git init -q --bare -b develop "$M"
+git --git-dir="$M" config hub.upstream git@github.com:partner/deck.git
+CONF="$SP/role/mirror.conf"
+HH="$SP/home2"; mkdir -p "$HH"; cp -r "$SP/home/.config" "$HH/"   # its own state: a mirror makes no review
+printf '%s\n' "git_hub_repos=partner/deck" "git_hub_root=$R2" "git_hub_user=$ME" git_hub_mirror=deck git_hub_hold=deck > "$CONF"
+git -C "$W" checkout -q develop; git -C "$W" push -q "$UPD" "$c9:refs/heads/develop"
+git -C "$W" checkout -q -b feature/m "$c9"; m1="$(pc m1)"; git -C "$W" push -q "$UPD" feature/m
+git -C "$W" push -q "$UPD" "$c8:refs/heads/merged/x"
+mtip() { git --git-dir="$M" rev-parse -q --verify "refs/heads/$1"; }
+pcli mirror; rc=$?
+assert 'MR1. no fetch.fsckObjects on the hub repo: refused, nothing written' '(( rc != 0 )) && grep -q "fetch.fsckObjects" "$TMP/out" && [[ -z "$(git --git-dir="$M" for-each-ref refs/heads)" ]]'
+git --git-dir="$M" config fetch.fsckObjects true
+pcli mirror; rc=$?
+assert 'MR2. held repo: branches created from GitHub, the default branch first; one already in it is not' \
+  '(( rc == 0 )) && [[ "$(mtip develop)" == "$(up_tip develop)" && "$(mtip feature/m)" == "$m1" && "$(mtip feature/a)" == "$c5" && -z "$(mtip merged/x)" ]] && [[ ! -e "$HH/.local/state/git-hub/release/deck.pr" && ! -e "$HH/.local/state/git-hub/release/deck.request" ]]'
+m2="$(pc m2)"; git -C "$W" push -q "$UPD" feature/m; pcli mirror
+assert 'MR3. GitHub moved on: fast-forwarded' '[[ "$(mtip feature/m)" == "$m2" ]]'
+m3="$(pc m3)"; git -C "$W" push -q "$M" feature/m; pcli mirror
+assert 'MR4. hub ahead: left as it is and named' '[[ "$(mtip feature/m)" == "$m3" ]] && grep -q "feature/m: hub ${m3:0:9} is ahead of or diverged" "$TMP/out"'
+git -C "$W" push -q "$UPD" "+$c1:refs/heads/feature/a"; git -C "$W" push -q "$UPD" :refs/heads/feature/m; pcli mirror
+assert 'MR5. GitHub rewound one branch and deleted another: the hub keeps both' '[[ "$(mtip feature/a)" == "$c5" && "$(mtip feature/m)" == "$m3" ]]'
+touch "$TMP/github-down"; before="$(git --git-dir="$M" for-each-ref)"; pcli mirror; rc=$?; rm -f "$TMP/github-down"
+assert 'MR6. GitHub unreadable: fails, nothing changed' '(( rc != 0 )) && [[ "$(git --git-dir="$M" for-each-ref)" == "$before" ]]'
+rm -f "$TMP/systemctl.calls"
+env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" bash -c \
+  'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=1; hub_mirror_units_ensure' > "$TMP/out" 2>&1
+assert 'MR7. install writes and enables the mirror timer' \
+  'grep -q "ExecStart=%h/.local/bin/git-hub mirror" "$HH/.config/systemd/user/git-hub-mirror.service" && grep -q "OnUnitActiveSec=15min" "$HH/.config/systemd/user/git-hub-mirror.timer"'
+sed -i '/^git_hub_mirror=/d' "$CONF"; rm -f "$TMP/systemctl.calls"
+env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" bash -c \
+  'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=1; hub_mirror_units_ensure' > "$TMP/out" 2>&1
+assert 'MR8. no git_hub_mirror: the timer is turned off' 'grep -q "disable --now git-hub-mirror.timer" "$TMP/systemctl.calls"'
+echo git_hub_mirror=deck >> "$CONF"; touch "$TMP/mirror-dead"
+env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" bash -c \
+  'source "$KIT_DIR/lib.sh"; source "$KIT_DIR/components/git-hub/lib.sh"; INSTALL=1; hub_mirror_units_ensure' > "$TMP/out" 2>&1; rc=$?
+rm -f "$TMP/mirror-dead"
+assert 'MR9. the mirror timer does not start: install fails' '(( rc != 0 )) && grep -q "did not start" "$TMP/out"'
+git -C "$W" checkout -q -b feature/q "$c9"; q1="$(pc q1)"; git -C "$W" push -q "$M" feature/q; git -C "$W" push -q "$UPD" "$c8:refs/heads/feature/q"
+pcli mirror
+assert 'MR10. hub branch diverged from a GitHub tip already in develop: named, not silently skipped' \
+  'grep -q "feature/q: hub ${q1:0:9} is ahead of or diverged" "$TMP/out" && [[ "$(mtip feature/q)" == "$q1" ]]'
+git -C "$W" checkout -q -b feature/r "$c9"; r1="$(pc r1)"; git -C "$W" push -q "$M" feature/r
+git -C "$W" checkout -q -b gh-r "$c9"; r2="$(pc r2)"; git -C "$W" push -q "$UPD" "$r2:refs/heads/feature/r"; pcli mirror
+fake="$(git -C "$W" commit-tree "$r2^{tree}" -p "$r1" -m fake)"; git -C "$W" push -q "$M" "$fake:refs/heads/feature/fake"
+git --git-dir="$M" update-ref "refs/replace/$r2" "$fake"; pcli mirror
+assert 'MR11. a planted replacement ref cannot make a divergent GitHub branch look like a fast-forward' '[[ "$(mtip feature/r)" == "$r1" ]]'
+
+HH="${PS_SAVE[0]}" ROOT="${PS_SAVE[1]}" GH="${PS_SAVE[2]}" GIT_HOME="${PS_SAVE[3]}" CONF="${PS_SAVE[4]}"
+export HH ROOT GH GIT_HOME CONF
+[[ -z "${PS_SAVE[5]}" ]] || export SSH_CONNECTION="${PS_SAVE[5]}"

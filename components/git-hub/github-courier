@@ -1,0 +1,546 @@
+#!/usr/bin/python3 -I
+"""github-courier: the fixed GitHub calls `git-hub gate` makes for agents (components/git-hub.md, "Courier").
+
+git-hub has already checked that the repo is served and not held (writes), holds the release lock (writes),
+and passes config as arguments and the sealed token in GH_COURIER_TOKEN. This program validates the JSON
+payload on stdin, makes the precondition reads and then:
+  plan <op>   prints the release.log line the write will be (op, target, sha, ok; never the text)
+  send <op>   re-checks, requires that same line (--logged), makes the one write, prints a small JSON
+              result; for get, the response body
+Agents write all text; nothing here composes any. Errors: one line on stderr, exit 2 refused, 1 GitHub or
+network failure; never the token or the payload's text.
+"""
+import argparse
+import fnmatch
+import json
+import os
+import re
+import signal
+import sys
+import urllib.error
+import urllib.parse
+import urllib.request
+
+PAYLOAD_CAP = 262144
+RESPONSE_CAP = 1 << 20
+DEADLINE = 30
+TITLE_MAX = 256
+BODY_MAX = 65536
+SHA = re.compile(r'[0-9a-f]{40}')
+BRANCH = re.compile(r'[A-Za-z0-9._/-]{1,255}')
+NODE = re.compile(r'[A-Za-z0-9_=-]{1,200}')
+WORKFLOW = re.compile(r'[A-Za-z0-9._-]{1,100}\.ya?ml')
+CONTEXT = re.compile(r'[A-Za-z0-9._/:-]{1,100}')
+INPUT_KEY = re.compile(r'[A-Za-z0-9_-]{1,100}')
+URL = re.compile(r'https://[!-~]{1,2000}')
+GET_PATH = re.compile(r'/repos/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(/[A-Za-z0-9._/-]*)?'
+                      r'(\?[A-Za-z0-9_]+=[A-Za-z0-9._,:/-]*(?:&[A-Za-z0-9_]+=[A-Za-z0-9._,:/-]*)*)?')
+
+# field -> kind; a trailing ? marks an optional field. Every op but get also takes ok (Brandon's yes).
+OPS = {
+    'pr-open': {'head': 'branch', 'base': 'branch', 'title': 'title', 'body': 'body', 'draft': 'bool'},
+    'pr-edit': {'number': 'int', 'title?': 'title', 'body?': 'body', 'base?': 'branch', 'state?': 'open-closed'},
+    'pr-ready': {'number': 'int'},
+    'pr-merge': {'number': 'int', 'sha': 'sha', 'method': 'method', 'title?': 'title', 'message?': 'body'},
+    'comment': {'number': 'int', 'body': 'body'},
+    'pr-review-comment': {'number': 'int', 'body': 'body'},
+    'issue-open': {'title': 'title', 'body': 'body', 'labels?': 'labels'},
+    'issue-edit': {'number': 'int', 'title?': 'title', 'body?': 'body', 'state?': 'open-closed', 'labels?': 'labels'},
+    'status': {'sha': 'sha', 'state': 'commit-state', 'context': 'context', 'description?': 'description',
+               'target_url?': 'url'},
+    'project-add': {'content_id': 'node'},
+    'project-set': {'item_id': 'node', 'field_id': 'node', 'option_id': 'node'},
+    'workflow-run': {'workflow': 'workflow', 'ref': 'branch', 'inputs?': 'inputs'},
+    'run-rerun': {'run_id': 'int'},
+    'get': {'path': 'path'},
+}
+SCRUB = []   # the token and the payload's text: never in an error line
+
+
+class Refused(Exception):
+    pass
+
+
+def die(msg, code):
+    for s in SCRUB:
+        msg = msg.replace(s, '[...]')
+    msg = ''.join(c if ' ' <= c <= '~' else ' ' for c in msg)[:400]
+    print('git-hub courier: ' + msg, file=sys.stderr)
+    sys.exit(code)
+
+
+def refuse(msg):
+    raise Refused(msg)
+
+
+# ------------------------------------------------------------------ payload
+def plain(field, v, limit, lines):
+    if not isinstance(v, str):
+        refuse(f'{field} must be a string')
+    if len(v.encode()) > limit:
+        refuse(f'{field} is over {limit} bytes')
+    if any((c < ' ' and not (lines and c in '\t\n\r')) or c == '\x7f' for c in v):
+        refuse(f'{field} holds control characters')
+    if len(v) >= 4:
+        SCRUB.append(v)
+    return v
+
+
+def check(field, kind, v, a):
+    if kind == 'int':
+        if type(v) is not int or not 0 < v < 1 << 53:
+            refuse(f'{field} must be a positive integer')
+    elif kind == 'bool':
+        if type(v) is not bool:
+            refuse(f'{field} must be true or false')
+    elif kind == 'sha':
+        if not isinstance(v, str) or not SHA.fullmatch(v):
+            refuse(f'{field} must be a 40-character lowercase sha')
+    elif kind == 'branch':
+        if not isinstance(v, str) or not BRANCH.fullmatch(v) or '..' in v or '//' in v \
+                or v.startswith(('/', '-', '.')) or v.endswith(('/', '.')):
+            refuse(f'{field} is not a branch name')
+    elif kind == 'node':
+        if not isinstance(v, str) or not NODE.fullmatch(v):
+            refuse(f'{field} is not a node id')
+    elif kind == 'workflow':
+        if not isinstance(v, str) or not WORKFLOW.fullmatch(v):
+            refuse(f'{field} is not a workflow file name')
+    elif kind == 'open-closed':
+        if v not in ('open', 'closed'):
+            refuse(f'{field} is open or closed')
+    elif kind == 'commit-state':
+        if v not in ('error', 'failure', 'pending', 'success'):
+            refuse(f'{field} is error, failure, pending or success')
+    elif kind == 'method':
+        if v not in ('merge', 'squash'):
+            refuse(f'{field} is merge or squash (never rebase)')
+    elif kind == 'title':
+        deny(field, plain(field, v, TITLE_MAX, False), a)
+        if not v.strip():
+            refuse(f'{field} is empty')
+    elif kind == 'body':
+        deny(field, plain(field, v, BODY_MAX, True), a)
+    elif kind == 'description':
+        deny(field, plain(field, v, 140, False), a)
+    elif kind == 'context':
+        if not isinstance(v, str) or not CONTEXT.fullmatch(v):
+            refuse(f'{field} must match [A-Za-z0-9._/:-], up to 100')
+        deny(field, v, a)
+    elif kind == 'url':
+        if not isinstance(v, str) or not URL.fullmatch(v):
+            refuse(f'{field} must be an https URL')
+        deny(field, v, a)
+    elif kind == 'labels':
+        if not isinstance(v, list) or len(v) > 20:
+            refuse(f'{field} must be a list of up to 20 labels')
+        for x in v:
+            deny(field, plain(field, x, 50, False), a)
+            if not x.strip():
+                refuse(f'{field} holds an empty label')
+    elif kind == 'inputs':
+        if not isinstance(v, dict) or len(v) > 25:
+            refuse(f'{field} must be an object of up to 25 inputs')
+        for k, x in v.items():
+            if not INPUT_KEY.fullmatch(k):
+                refuse(f'{field} has an input name outside [A-Za-z0-9_-]')
+            deny(field, plain(field, x, BODY_MAX, True), a)
+    elif kind == 'path':
+        plain(field, v, 1000, False)
+    elif kind == 'ok':
+        if not isinstance(v, str) or not re.fullmatch(a.ok_re, v) or not re.fullmatch(r'[^/]+/[^/]+', v):
+            refuse("ok must name Brandon's yes as <thread id>/<message id>")
+    else:
+        refuse('internal: unknown field kind')
+
+
+def deny(field, v, a):
+    terms = [t.strip() for t in a.deny.split(',') if t.strip()]
+    if not terms:
+        refuse('git_hub_text_deny is unset: no text is posted until it is')
+    for t in terms:
+        words = r'\s+'.join(re.escape(w) for w in t.split())   # "t3 code" also matches "t3\n  code"
+        if re.search(r'(?<![A-Za-z0-9_])' + words + r'(?![A-Za-z0-9_])', v, re.IGNORECASE):
+            refuse(f'{field} names "{t}" (git_hub_text_deny): pull request text never names our agent setup')
+
+
+def no_duplicates(pairs):
+    keys = [k for k, _ in pairs]
+    if len(keys) != len(set(keys)):
+        refuse('payload repeats a key')
+    return dict(pairs)
+
+
+def payload(op, a):
+    raw = sys.stdin.buffer.read(PAYLOAD_CAP + 1)
+    if len(raw) > PAYLOAD_CAP:
+        refuse('payload is over 256 KB')
+    try:
+        p = json.loads(raw.decode('utf-8'), object_pairs_hook=no_duplicates)
+    except (UnicodeDecodeError, ValueError):
+        refuse('payload is not a JSON object')
+    if not isinstance(p, dict):
+        refuse('payload is not a JSON object')
+    spec = dict(OPS[op])
+    if op != 'get':
+        spec['ok'] = 'ok'
+    names = {k.rstrip('?'): k for k in spec}
+    for k in p:
+        if k not in names:
+            refuse(f'unknown key {k[:40]!r} for {op}')
+    for name, k in names.items():
+        if name in p:
+            check(name, spec[k], p[name], a)
+        elif not k.endswith('?'):
+            refuse(f'{op} needs {name}')
+    return p
+
+
+# ------------------------------------------------------------------ GitHub
+class Api:
+    def __init__(self, a, token):
+        u = urllib.parse.urlsplit(a.api)
+        loop = u.hostname in ('127.0.0.1', '::1', 'localhost')
+        if not (u.scheme == 'https' or (u.scheme == 'http' and loop)) or not u.hostname \
+                or u.username or u.password or u.query or u.fragment:
+            refuse('git_hub_api_url must be https://<host>')
+        self.root = a.api.rstrip('/')
+        self.repo = '/repos/' + a.repo
+        self.token = token
+        # No redirect, cookie or proxy handler: the token goes to this host only, and a 3xx is an error.
+        self.opener = urllib.request.OpenerDirector()
+        for h in (urllib.request.HTTPHandler(), urllib.request.HTTPSHandler(),
+                  urllib.request.HTTPDefaultErrorHandler(), urllib.request.HTTPErrorProcessor()):
+            self.opener.add_handler(h)
+
+    def call(self, method, path, body=None):
+        """One request to <root><path>; returns the response bytes (at most 1 MB)."""
+        data = None if body is None else json.dumps(body).encode()
+        req = urllib.request.Request(self.root + path, data=data, method=method, headers={
+            'Authorization': 'Bearer ' + self.token, 'Accept': 'application/vnd.github+json',
+            'X-GitHub-Api-Version': '2022-11-28', 'User-Agent': 'git-hub-courier',
+            **({'Content-Type': 'application/json'} if data is not None else {})})
+        signal.alarm(DEADLINE)
+        try:
+            with self.opener.open(req, timeout=DEADLINE) as r:
+                out = r.read(RESPONSE_CAP + 1)
+        except urllib.error.HTTPError as e:
+            if 300 <= e.code < 400:
+                die(f'{method} answered with a redirect ({e.code}); not followed', 1)
+            die(f'GitHub {e.code} on {method}: {github_message(e)}', 1)
+        except TimeoutError:
+            die(f'GitHub did not answer {method} within {DEADLINE} s', 1)
+        except (urllib.error.URLError, OSError):
+            die(f'GitHub unreachable on {method}', 1)
+        finally:
+            signal.alarm(0)
+        if len(out) > RESPONSE_CAP:
+            die('GitHub response is over 1 MB', 1)
+        return out
+
+    def json(self, method, path, body=None):
+        out = self.call(method, path, body)
+        try:
+            return json.loads(out) if out.strip() else {}
+        except ValueError:
+            die(f'GitHub answered {method} with something other than JSON', 1)
+
+    def repo_json(self, method, sub, body=None):
+        return self.json(method, self.repo + sub, body)
+
+    def graphql(self, query, variables):
+        r = self.json('POST', '/graphql', {'query': query, 'variables': variables})
+        if not isinstance(r, dict) or r.get('errors') or not isinstance(r.get('data'), dict):
+            msgs = '; '.join(str(e.get('message', ''))[:120] for e in (r.get('errors') or []) if isinstance(e, dict))
+            die(f'GitHub GraphQL refused: {msgs or "no data"}', 1)
+        return r['data']
+
+
+def github_message(e):
+    try:
+        j = json.loads(e.read(65536))
+    except (ValueError, OSError):
+        return 'no message'
+    if not isinstance(j, dict):
+        return 'no message'
+    parts = [str(j.get('message', ''))]
+    parts += [str(x.get('message', '')) for x in j.get('errors') or [] if isinstance(x, dict)]
+    return '; '.join(p for p in parts if p)[:300] or 'no message'
+
+
+def alarm(*_):
+    raise TimeoutError
+
+
+# ------------------------------------------------------------------ checks shared by ops
+def base_ok(base, a):
+    if base not in [b.strip() for b in a.bases.split(',') if b.strip()]:
+        refuse(f'base {base} is not in git_hub_pr_bases for {a.name}')
+
+
+def reviewed(sha, a):
+    """The branch that reviewed.d/<sha> names: written only when a pass with Brandon's yes forwarded sha."""
+    try:
+        with open(os.path.join(a.reviewed, sha)) as f:
+            words = f.readline().split()
+    except OSError:
+        words = []
+    if not words:
+        refuse(f'{sha[:9]} has no reviewed pass with Brandon\'s yes (reviewed.d)')
+    return words[0]
+
+
+def branch_sha(api, branch):
+    r = api.repo_json('GET', '/git/ref/heads/' + branch)
+    o = r.get('object') if isinstance(r, dict) else None
+    if not isinstance(o, dict) or o.get('type') != 'commit' or not SHA.fullmatch(str(o.get('sha', ''))):
+        refuse(f'GitHub has no branch {branch}')
+    return o['sha']
+
+
+def reviewed_branch(api, branch, a):
+    sha = branch_sha(api, branch)
+    if reviewed(sha, a) != branch:
+        refuse(f'{branch} at {sha[:9]} is not a reviewed pass of {branch}')
+    return sha
+
+
+def pull(api, n):
+    pr = api.repo_json('GET', f'/pulls/{n}')
+    if not isinstance(pr, dict) or not isinstance(pr.get('head'), dict) or not isinstance(pr.get('base'), dict):
+        die(f'GitHub returned no pull request #{n}', 1)
+    return pr
+
+
+def pick(r, *keys):
+    return {k: r.get(k) for k in keys} if isinstance(r, dict) else {}
+
+
+def drop_none(d):
+    return {k: v for k, v in d.items() if v is not None}
+
+
+# ------------------------------------------------------------------ ops
+# Each returns (log target, sha or None, act); act() makes the one write and returns the caller's result.
+def op_pr_open(p, a, api):
+    head = p['head']
+    if not any(fnmatch.fnmatchcase(head, g) for g in a.globs.split()):
+        refuse(f'{head} is not a pull request branch (git_hub_pr_branches)')
+    base_ok(p['base'], a)
+    sha = reviewed_branch(api, head, a)
+    body = {'title': p['title'], 'head': head, 'base': p['base'], 'body': p['body'], 'draft': p['draft']}
+    return f'head={head} base={p["base"]}', sha, \
+        lambda: pick(api.repo_json('POST', '/pulls', body), 'number', 'html_url', 'state')
+
+
+def op_pr_edit(p, a, api):
+    body = {k: p[k] for k in ('title', 'body', 'base', 'state') if k in p}
+    if not body:
+        refuse('pr-edit changes nothing')
+    if 'base' in body:
+        base_ok(body['base'], a)
+    n = p['number']
+    return f'#{n}', None, lambda: pick(api.repo_json('PATCH', f'/pulls/{n}', body), 'number', 'html_url', 'state')
+
+
+READY = ('mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) '
+         '{ pullRequest { number isDraft url } } }')
+
+
+def op_pr_ready(p, a, api):
+    n = p['number']
+    node = pull(api, n).get('node_id')
+    if not isinstance(node, str) or not NODE.fullmatch(node):
+        die(f'GitHub returned no node id for #{n}', 1)
+
+    def act():
+        r = (api.graphql(READY, {'id': node}).get('markPullRequestReadyForReview') or {}).get('pullRequest') or {}
+        return {'number': r.get('number'), 'html_url': r.get('url'), 'draft': r.get('isDraft')}
+    return f'#{n}', None, act
+
+
+def op_pr_merge(p, a, api):
+    n, sha = p['number'], p['sha']
+    branch = reviewed(sha, a)
+    pr = pull(api, n)
+    head, base = pr['head'], pr['base']
+    repo = head.get('repo')
+    if not isinstance(repo, dict) or str(repo.get('full_name', '')).lower() != a.repo.lower():
+        refuse(f'#{n} comes from a fork or another repo, not {a.repo}')
+    if pr.get('state') != 'open':
+        refuse(f'#{n} is not open')
+    if head.get('ref') != branch:
+        refuse(f'#{n} head branch is not {branch}, the branch reviewed at {sha[:9]}')
+    if head.get('sha') != sha:
+        refuse(f'#{n} head is not {sha[:9]}')
+    base_ok(str(base.get('ref', '')), a)
+    if 'title' not in p or 'message' not in p:   # else GitHub writes text the deny list never saw
+        refuse('pr-merge needs title and message: the merge commit text is checked like any other')
+    body = drop_none({'sha': sha, 'merge_method': p['method'], 'commit_title': p.get('title'),
+                      'commit_message': p.get('message')})
+
+    def act():
+        r = api.repo_json('PUT', f'/pulls/{n}/merge', body)
+        return {'number': n, 'merged': r.get('merged'), 'sha': r.get('sha')}
+    return f'#{n} {branch} method={p["method"]}', sha, act
+
+
+def op_comment(p, a, api):
+    n = p['number']
+    return f'#{n}', None, \
+        lambda: pick(api.repo_json('POST', f'/issues/{n}/comments', {'body': p['body']}), 'id', 'html_url')
+
+
+def op_pr_review_comment(p, a, api):
+    n = p['number']
+    body = {'body': p['body'], 'event': 'COMMENT'}   # never APPROVE or REQUEST_CHANGES
+    return f'#{n}', None, \
+        lambda: pick(api.repo_json('POST', f'/pulls/{n}/reviews', body), 'id', 'html_url', 'state')
+
+
+def op_issue_open(p, a, api):
+    body = {k: p[k] for k in ('title', 'body', 'labels') if k in p}
+    return 'issue', None, lambda: pick(api.repo_json('POST', '/issues', body), 'number', 'html_url', 'state')
+
+
+def op_issue_edit(p, a, api):
+    body = {k: p[k] for k in ('title', 'body', 'state', 'labels') if k in p}
+    if not body:
+        refuse('issue-edit changes nothing')
+    n = p['number']
+    return f'#{n}', None, lambda: pick(api.repo_json('PATCH', f'/issues/{n}', body), 'number', 'html_url', 'state')
+
+
+def op_status(p, a, api):
+    reviewed(p['sha'], a)
+    if not a.status_prefix or not p['context'].startswith(a.status_prefix):
+        refuse(f'context must start with git_hub_status_prefix ({a.status_prefix or "unset"})')
+    body = {k: p[k] for k in ('state', 'context', 'description', 'target_url') if k in p}
+    return f'context={p["context"]} state={p["state"]}', p['sha'], \
+        lambda: pick(api.repo_json('POST', f'/statuses/{p["sha"]}', body), 'state', 'context')
+
+
+ADD = ('mutation($p: ID!, $c: ID!) { addProjectV2ItemById(input: {projectId: $p, contentId: $c}) '
+       '{ item { id } } }')
+SET = ('mutation($p: ID!, $i: ID!, $f: ID!, $o: String!) { updateProjectV2ItemFieldValue(input: '
+       '{projectId: $p, itemId: $i, fieldId: $f, value: {singleSelectOptionId: $o}}) { projectV2Item { id } } }')
+
+
+def project(a):
+    if not NODE.fullmatch(a.project or ''):
+        refuse(f'git_hub_project has no project id for {a.name}')
+    return a.project
+
+
+CONTENT = ('query($c: ID!) { node(id: $c) { __typename '
+           '... on Issue { repository { nameWithOwner } } ... on PullRequest { repository { nameWithOwner } } } }')
+
+
+def op_project_add(p, a, api):
+    pid = project(a)
+    node = api.graphql(CONTENT, {'c': p['content_id']}).get('node') or {}
+    if node.get('__typename') not in ('Issue', 'PullRequest') \
+            or str((node.get('repository') or {}).get('nameWithOwner', '')).lower() != a.repo.lower():
+        refuse(f'content {p["content_id"]} is not an issue or pull request in {a.repo}')
+
+    def act():
+        r = api.graphql(ADD, {'p': pid, 'c': p['content_id']}).get('addProjectV2ItemById') or {}
+        return {'item_id': (r.get('item') or {}).get('id')}
+    return f'content={p["content_id"]}', None, act
+
+
+def op_project_set(p, a, api):
+    pid = project(a)
+
+    def act():
+        r = api.graphql(SET, {'p': pid, 'i': p['item_id'], 'f': p['field_id'], 'o': p['option_id']})
+        return {'item_id': ((r.get('updateProjectV2ItemFieldValue') or {}).get('projectV2Item') or {}).get('id')}
+    return f'item={p["item_id"]} field={p["field_id"]} option={p["option_id"]}', None, act
+
+
+def op_workflow_run(p, a, api):
+    wf, ref = p['workflow'], p['ref']
+    if wf not in [w.strip() for w in a.workflows.split(',') if w.strip()]:
+        refuse(f'{wf} is not in git_hub_workflows for {a.name}')
+    sha = branch_sha(api, ref) if a.follow and ref == a.follow else reviewed_branch(api, ref, a)
+    body = {'ref': ref, **({'inputs': p['inputs']} if 'inputs' in p else {})}
+
+    def act():
+        api.call('POST', f'{api.repo}/actions/workflows/{wf}/dispatches', body)
+        return {'dispatched': True, 'workflow': wf, 'ref': ref}
+    return f'{wf} ref={ref}', sha, act
+
+
+def op_run_rerun(p, a, api):
+    rid = p['run_id']
+    run = api.repo_json('GET', f'/actions/runs/{rid}')
+    if not isinstance(run, dict) or run.get('event') != 'pull_request':
+        refuse(f'run {rid} is not a pull_request run')
+    sha = run.get('head_sha') if SHA.fullmatch(str(run.get('head_sha', ''))) else None
+
+    def act():
+        api.call('POST', f'{api.repo}/actions/runs/{rid}/rerun', {})
+        return {'run_id': rid, 'rerun': True}
+    return f'run={rid}', sha, act
+
+
+def op_get(p, a, api):
+    path = p['path']
+    if '..' in path or '%' in path:
+        refuse('get path holds ".." or "%"')
+    m = GET_PATH.fullmatch(path)
+    if not m:
+        refuse('get path must be /repos/<owner>/<repo>[/<path>][?k=v&...]')
+    if m.group(1).lower() != a.repo.lower():
+        refuse(f'get path is not under /repos/{a.repo}')
+    sub = m.group(2) or ''
+    if '//' in sub or '/./' in sub + '/':
+        refuse('get path has an empty or "." segment')
+    return None, None, lambda: api.call('GET', api.repo + sub + (m.group(3) or ''))
+
+
+HANDLERS = {
+    'pr-open': op_pr_open, 'pr-edit': op_pr_edit, 'pr-ready': op_pr_ready, 'pr-merge': op_pr_merge,
+    'comment': op_comment, 'pr-review-comment': op_pr_review_comment, 'issue-open': op_issue_open,
+    'issue-edit': op_issue_edit, 'status': op_status, 'project-add': op_project_add,
+    'project-set': op_project_set, 'workflow-run': op_workflow_run, 'run-rerun': op_run_rerun, 'get': op_get,
+}
+
+
+def main():
+    ap = argparse.ArgumentParser(prog='github-courier')
+    ap.add_argument('mode', choices=('plan', 'send'))
+    ap.add_argument('op', choices=sorted(OPS))
+    for k in ('api', 'repo', 'name', 'reviewed', 'bases', 'globs', 'follow', 'workflows', 'status-prefix',
+              'project', 'deny', 'ok-re', 'logged'):
+        ap.add_argument('--' + k, default='')
+    a = ap.parse_args()
+    token = os.environ.pop('GH_COURIER_TOKEN', '')
+    if not re.fullmatch(r'[A-Za-z0-9_]{20,255}', token):
+        die('no usable sealed token', 1)
+    SCRUB.append(token)
+    signal.signal(signal.SIGALRM, alarm)
+    try:
+        if not re.fullmatch(r'[A-Za-z0-9-]+/[A-Za-z0-9._-]+', a.repo):
+            refuse('no GitHub repo')
+        if a.op == 'get' and a.mode != 'send':
+            refuse('get is a read: send only')
+        p = payload(a.op, a)
+        api = Api(a, token)
+        target, sha, act = HANDLERS[a.op](p, a, api)
+        if a.op == 'get':
+            sys.stdout.buffer.write(act())
+            return
+        line = f'{a.name} courier {a.op} {target} sha={sha or "-"} ok={p["ok"]}'
+        if a.mode == 'plan':
+            print(line)
+            return
+        if a.logged != line:
+            refuse('the request changed after it was logged; nothing sent')
+        print(json.dumps(act()))
+    except Refused as e:
+        die('refused: ' + str(e), 2)
+
+
+if __name__ == '__main__':
+    main()

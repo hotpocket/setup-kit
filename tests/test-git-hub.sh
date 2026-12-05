@@ -103,6 +103,7 @@ cat > "$BIN/systemctl" <<'S'
 #!/bin/bash
 echo "$*" >> "$TMP/systemctl.calls"
 case "$*" in *is-enabled*git-hub-release*|*is-active*git-hub-release*) [[ -e "$TMP/units-disabled" ]] && exit 1 ;; esac
+case "$*" in *is-active*git-hub-mirror*) [[ -e "$TMP/mirror-dead" ]] && exit 1 ;; esac
 case "$1" in get-default) echo multi-user.target;; esac
 exit 0
 S
@@ -143,6 +144,18 @@ fi
 # The control-103 additions also run alone for focused calibration.
 if [[ "${GIT_HUB_CONTROL_ONLY:-0}" == 1 ]]; then
   source "$KIT_DIR/tests/git-hub-control.inc.sh"
+  echo "  $pass passed, $fail failed"; (( fail == 0 )); exit $?
+fi
+# Pull request branches reuse the control fakes.
+if [[ "${GIT_HUB_PRS_ONLY:-0}" == 1 ]]; then
+  source "$KIT_DIR/tests/git-hub-control.inc.sh"
+  source "$KIT_DIR/tests/git-hub-prs.inc.sh"
+  echo "  $pass passed, $fail failed"; (( fail == 0 )); exit $?
+fi
+
+# The courier (github <name> <op> through the gate) also runs alone.
+if [[ "${GIT_HUB_COURIER_ONLY:-0}" == 1 ]]; then
+  source "$KIT_DIR/tests/git-hub-courier.inc.sh"
   echo "  $pass passed, $fail failed"; (( fail == 0 )); exit $?
 fi
 
@@ -822,8 +835,14 @@ assert "T8. day count is exact across a DST change (offset ${dst_n:-none found})
 sed -i '/^git_hub_token_warn_days=/d' "$TMP/role/hub.conf"
 rm -f "$TOK" "$TOK.expires"; run07
 assert "T7. no token file: nothing to warn about" '! grep -q "forward token" "$TMP/out"'
+hubconf "${HUBON[@]}" git_hub_mirror=books; MODE=install run07; rc_ok=$?
+touch "$TMP/mirror-dead"; MODE=install run07; rc=$?; rm -f "$TMP/mirror-dead"
+assert "T9. the mirror timer does not start: the install phase fails" \
+  '(( rc_ok == 0 && rc != 0 )) && grep -q "mirror timer is not running" "$TMP/out"'
 
 source "$KIT_DIR/tests/git-hub-control.inc.sh"
+
+source "$KIT_DIR/tests/git-hub-prs.inc.sh"
 
 source "$KIT_DIR/tests/git-hub-stale-locks.inc.sh"
 
@@ -832,5 +851,7 @@ source "$KIT_DIR/tests/git-hub-gate-setup.inc.sh"
 source "$KIT_DIR/tests/git-hub-atomic-fsync.inc.sh"
 
 source "$KIT_DIR/tests/git-hub-review-only.inc.sh"
+
+source "$KIT_DIR/tests/git-hub-courier.inc.sh"
 
 echo "  $pass passed, $fail failed"; (( fail == 0 ))

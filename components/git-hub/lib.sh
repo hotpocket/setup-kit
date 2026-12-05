@@ -15,6 +15,12 @@ GIT_HUB_TOKEN_FILE="$(conf_get git_hub_forward_token "$HOME/.config/setup-kit/hu
 
 hub_review_only() { [[ " $(conf_get git_hub_review_only '') " == *" $1 "* ]]; }
 hub_review_all() { [[ " $(conf_get git_hub_review_all '') " == *" $1 "* ]]; }   # no content carve-out
+# git_hub_follow_only="name=branch ...": the hub's default branch for that repo, which only GitHub moves
+hub_follow_branch() {
+  local e; local -a w; read -r -a w <<< "$(conf_get git_hub_follow_only '')"
+  for e in "${w[@]}"; do [[ "${e%%=*}" == "$1" && "${e#*=}" =~ ^[A-Za-z0-9._/-]+$ ]] && { echo "${e#*=}"; return 0; }; done
+  return 0
+}
 
 # Every Git network operation has both protocol limits and a whole-process
 # deadline. Timeout signals Git's process group; children never own our lock.
@@ -239,6 +245,9 @@ hub_repo_ensure() {
     [receive.hideRefs]=refs/released   # git refuses pushes to it; only release writes it
   )
   hub_review_only "$name" || want[hub.upstream]="${GIT_HUB_UPSTREAM_BASE}${slug}.git"
+  local follow; follow="$(hub_follow_branch "$name")"
+  [[ -z "$follow" ]] || want[hub.followOnly]="$follow"   # the update hook refuses pushers this branch
+  [[ " $(conf_get git_hub_mirror '') " != *" $name "* ]] || want[fetch.fsckObjects]=true   # git-hub mirror checks it
   if [[ ! -f "$dir/HEAD" ]]; then
     warn "bare repo $name.git missing ($slug)"
     (( INSTALL )) || return 0
@@ -264,6 +273,14 @@ hub_repo_ensure() {
     if (( INSTALL )); then hub_git --git-dir="$dir" config "$k" "${want[$k]}" || { hub_fail "git-hub: $name.git: set $k"; return 1; }
     else warn "bare repo $name.git: $k is '${v:-unset}', want '${want[$k]}'"; fi
   done
+  if [[ -z "$follow" && -n "$(git --git-dir="$dir" config --get hub.followOnly 2>/dev/null)" ]]; then
+    drift=1; warn "bare repo $name.git: hub.followOnly set but $name is not follow-only"
+    (( INSTALL )) && { hub_git --git-dir="$dir" config --unset hub.followOnly || { hub_fail "git-hub: $name.git: unset hub.followOnly"; return 1; }; }
+  fi
+  if [[ -n "$follow" && "$(git --git-dir="$dir" symbolic-ref HEAD 2>/dev/null)" != "refs/heads/$follow" ]]; then
+    drift=1; warn "bare repo $name.git: default branch is not $follow"
+    (( INSTALL )) && { hub_git --git-dir="$dir" symbolic-ref HEAD "refs/heads/$follow" || { hub_fail "git-hub: $name.git: set HEAD to $follow"; return 1; }; }
+  fi
   if [[ "$(git --git-dir="$dir" config --get "$marker" 2>/dev/null)" != done ]]; then
     warn "bare repo $name.git: released-ref cutover not done"
     (( INSTALL )) || return 0
@@ -674,6 +691,50 @@ $end"
   hub_block_ensure "$HOME/.ssh/config" "$begin" "$end" "$want" 'git-hub gate alias' || return 1
   hub_cli_ensure
   hub_relay_units_ensure
+}
+
+# hub_mirror_units_ensure: `git-hub mirror` every 15 minutes while git_hub_mirror names a repo; off otherwise.
+hub_mirror_units_ensure() {
+  local ud="$HOME/.config/systemd/user" u want drift=0
+  if [[ -z "$(conf_get git_hub_mirror '')" ]]; then
+    if systemctl --user is-enabled -q git-hub-mirror.timer 2>/dev/null || systemctl --user is-active -q git-hub-mirror.timer 2>/dev/null; then
+      warn 'drift: git-hub-mirror.timer enabled or running with no git_hub_mirror'
+      if (( INSTALL )); then systemctl --user disable --now git-hub-mirror.timer || return 1; log 'git-hub-mirror.timer disabled and stopped'; fi
+    fi
+    return 0
+  fi
+  local -A units=(
+    [git-hub-mirror.service]='[Unit]
+Description=git-hub mirror: GitHub -> hub for git_hub_mirror repos (create or fast-forward only)
+[Service]
+Type=oneshot
+TimeoutStartSec=20min
+Environment=PATH=%h/.local/bin:%h/bin:%h/.bun/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=%h/.local/bin/git-hub mirror'
+    [git-hub-mirror.timer]='[Unit]
+Description=git-hub mirror every 15 minutes
+[Timer]
+OnBootSec=3min
+OnUnitActiveSec=15min
+Unit=git-hub-mirror.service
+[Install]
+WantedBy=timers.target'
+  )
+  for u in "${!units[@]}"; do
+    want="${units[$u]}"
+    [[ -f "$ud/$u" && "$(cat "$ud/$u")" == "$want" ]] && continue
+    drift=1; warn "$u missing or drifted"
+    if (( INSTALL )); then mkdir -p "$ud"; printf '%s\n' "$want" > "$ud/$u.tmp" && mv -f "$ud/$u.tmp" "$ud/$u" || return 1; fi
+  done
+  if (( drift && INSTALL )); then systemctl --user daemon-reload || { hub_fail "git-hub: daemon-reload for git-hub-mirror"; return 1; }; fi
+  if ! systemctl --user is-enabled -q git-hub-mirror.timer 2>/dev/null || ! systemctl --user is-active -q git-hub-mirror.timer 2>/dev/null; then
+    warn 'git-hub-mirror.timer not enabled and running'
+    (( INSTALL )) || return 0
+    systemctl --user enable --now git-hub-mirror.timer && systemctl --user is-active -q git-hub-mirror.timer \
+      || { hub_fail "git-hub: git-hub-mirror.timer did not start"; return 1; }
+  fi
+  ok "git-hub-mirror units current ($(conf_get git_hub_mirror ''))"
+  return 0
 }
 
 hub_relay_units_ensure() {
