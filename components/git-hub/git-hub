@@ -41,6 +41,10 @@ hg() { local d="$1"; shift; git -c safe.directory="$d" --git-dir="$d" "$@"; }
 # The branch HEAD names, never shortened: a tag or other ref with the same short name makes --short and
 # %(refname:short) answer "heads/<name>" (Fable reproduced it with a tag "develop"). Anything but a branch: nothing.
 head_of() { local r; r="$("$@" symbolic-ref -q HEAD 2>/dev/null)" && [[ "$r" == refs/heads/?* ]] && printf '%s\n' "${r#refs/heads/}"; }
+# A branch's tip, by its full name only. rev-parse, fetch and ls-remote guess: given refs/heads/<b> they also take
+# refs/refs/heads/<b>, refs/tags/refs/heads/<b> or refs/heads/refs/heads/<b>, which any pusher can create (Fable,
+# 2026-12-05, git 2.53; the third hit of the class "a qualified ref name given to a resolver that guesses").
+tip_of() { hg "$1" show-ref --verify --hash "refs/heads/$2" 2>/dev/null; }
 held() { [[ " $(conf_get git_hub_hold '') " == *" $1 "* ]]; }   # git_hub_hold="name ...": paused by Brandon
 known() { local e; for e in $GIT_HUB_REPOS; do e="${e%%:*}"; [[ "${e##*/}" == "$1" ]] && return 0; done; return 1; }
 clone_of() {
@@ -268,7 +272,7 @@ cmd_forward() {
 }
 
 cmd_stage() {
-  local name="${1:?usage: git-hub stage <name> [sha]}" want="${2:-}" d clone head cur dep
+  local name="${1:?usage: git-hub stage <name> [sha]}" want="${2:-}" d clone head cur dep tip
   known "$name" || { echo "git-hub: $name is not in git_hub_repos" >&2; return 2; }
   # review-all (.configs): a clone must only ever run released commits; stage
   # would check out whatever the hub holds. Clones update through configs-autopull.
@@ -285,7 +289,13 @@ cmd_stage() {
   if [[ -n "$(git -C "$clone" status --porcelain --untracked-files=no)" ]]; then
     echo "git-hub: $clone has uncommitted changes (dirty) — commit or stash, then stage again" >&2; return 1
   fi
-  hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" -c safe.directory="$d" -C "$clone" fetch -q "$d" "refs/heads/$head" || return 1   # never the bare name: a tag "$head" wins it
+  # the tip by its exact name first: fetch guesses (a tag "$head", or refs/tags/refs/heads/$head when the branch is gone)
+  tip="$(hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" -c safe.directory="$d" ls-remote "$d" "refs/heads/$head" \
+         | awk -v r="refs/heads/$head" '$2 == r {print $1}')"
+  [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || { echo "git-hub: the hub has no branch $head; nothing staged" >&2; return 1; }
+  hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" -c safe.directory="$d" -C "$clone" fetch -q "$d" "refs/heads/$head" || return 1
+  [[ "$(git -C "$clone" rev-parse -q --verify 'FETCH_HEAD^{commit}')" == "$tip" ]] \
+    || { echo "git-hub: the fetch did not bring the hub's $head tip; nothing staged" >&2; return 1; }
   if [[ -n "$want" ]]; then   # the reviewed sha, not whatever main is by now
     git -c safe.directory="$d" -C "$clone" merge-base --is-ancestor "$want" FETCH_HEAD 2>/dev/null \
       || { echo "git-hub: $want is not on the hub's $head" >&2; return 1; }
@@ -663,7 +673,7 @@ release_one() {  # release_one <name>
     up="$(hg "$d" config --get hub.upstream)" || { rlog "$name: no hub.upstream"; return 0; }
   fi
   b="$(head_of hg "$d")" || return 0
-  hub="$(hg "$d" rev-parse -q --verify "refs/heads/$b")" || return 0
+  hub="$(tip_of "$d" "$b")" || return 0
   if (( review_only )); then
     base="$(review_only_base "$name" "$d" "$b" "$hub")" || return 1
     [[ "$base" == "$REVIEW_ROOT" ]] || publish_released "$name" "$d" "$b" "$base"
@@ -673,7 +683,7 @@ release_one() {  # release_one <name>
     [[ "$base" == "$hub" ]] && return 0
   else
     release_prune "$name" "$d" "$b" "$hub"
-    upsha="$(exec 9>&-; up_git "$d" "$up" ls-remote "refs/heads/$b" 2>/dev/null | cut -f1)"   # no child keeps the lock
+    upsha="$(exec 9>&-; up_git "$d" "$up" ls-remote "refs/heads/$b" 2>/dev/null | awk -v r="refs/heads/$b" '$2 == r {print $1}')"   # no child keeps the lock
     [[ -n "$upsha" ]] || { echo "$name: upstream $b unreadable or absent -- skipped"; return 0; }
     hg "$d" cat-file -e "$upsha^{commit}" 2>/dev/null || fetch_checked "$d" "$up" "refs/heads/$b"
     publish_released "$name" "$d" "$b" "$upsha"
@@ -817,7 +827,7 @@ release_prs() {  # release_prs <name>; under the release lock
     || echo "$name: fetching GitHub's newer commits failed -- bases use what the hub has"
   # Reviewers read the gate and instructions at the hub's $head (merged, reviewed work they can clone through the gate),
   # and only while it is GitHub's $head or behind it (Fable, 2026-12-05). Otherwise wait for the mirror.
-  local trust; trust="$(hg "$d" rev-parse -q --verify "refs/heads/$head")"
+  local trust; trust="$(tip_of "$d" "$head")"
   [[ -n "$trust" && -n "${gh[$head]:-}" ]] && hg "$d" merge-base --is-ancestor "$trust" "${gh[$head]}" 2>/dev/null \
     || { echo "$name: the hub's $head is absent or not on GitHub's $head -- pull request branches wait for the mirror"; return 0; }
   local -A live=()
@@ -826,6 +836,7 @@ release_prs() {  # release_prs <name>; under the release lock
     [[ "$b" =~ $PR_NAME_RE ]] || { echo "$name $b: branch name outside [A-Za-z0-9._/-] -- not forwarded"; continue; }
     (( ${#b} <= 200 )) || { echo "$name ${b:0:60}...: branch name over 200 characters -- not forwarded"; continue; }
     key="${b//\//@}"; live[$key]=1; p="$RSTATE/$name.pr/$key"; u="${gh[$b]:-}"
+    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
     if [[ "$u" == "$h" ]]; then rm -f "$p.request" "$p.lease" "$p.stuck"; continue; fi
     if [[ -n "$u" ]] && ! hg "$d" merge-base --is-ancestor "$u" "$h" 2>/dev/null; then
       hg "$d" merge-base --is-ancestor "$h" "$u" 2>/dev/null && continue   # GitHub ahead: the mirror brings it
@@ -839,7 +850,6 @@ release_prs() {  # release_prs <name>; under the release lock
     done
     [[ -n "$base" ]] || { echo "$name $b: no commit under ${h:0:9} is on GitHub -- not forwarded"; continue; }
     (( best > 0 )) || { echo "$name $b: ${h:0:9} adds no commit GitHub lacks -- nothing to review"; continue; }
-    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
     [[ "$(cat "$p.stuck" 2>/dev/null)" == "$h" ]] && continue
     lsha=""; lexp=""; lsent=""; ltries=""; tries=1; now="$(date +%s)"
     read -r lsha lexp _ lsent ltries 2>/dev/null < "$p.lease"
@@ -906,7 +916,7 @@ pr_lease_open() {  # <name> <sha>: some pull request branch has an open review a
 verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <line> [ok]; under the release lock
   local name="$1" d="$2" up="$3" b="$4" sha="$5" v="$6" note="$7" line="$8" ok="${9:-}" p r lsha
   p="$RSTATE/$name.pr/${b//\//@}"
-  [[ "$(hg "$d" rev-parse -q --verify "refs/heads/$b")" == "$sha" ]] \
+  [[ "$(tip_of "$d" "$b")" == "$sha" ]] \
     || { echo "git-hub: ${sha:0:9} is no longer the tip of the hub's $b: its newer push gets its own review" >&2; return 2; }
   if [[ "$v" == pass ]]; then
     [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] \
@@ -977,7 +987,7 @@ cmd_verdict() {
   if [[ "$v" == pass ]] && follow_only "$name"; then
     echo "git-hub: ${sha:0:9} is not an open pull request branch review, and $name's $b follows GitHub: nothing to forward" >&2; return 2
   fi
-  hub="$(hg "$d" rev-parse "refs/heads/$b")"
+  hub="$(tip_of "$d" "$b")"
   hg "$d" merge-base --is-ancestor "$sha" "$hub" || { echo "git-hub: ${sha:0:9} is not on the hub's $b" >&2; return 2; }
   # a late verdict (its lease expired, a newer review took over) leaves that review alone
   read -r lsha _ 2>/dev/null < "$RSTATE/$name.lease"
@@ -1125,7 +1135,8 @@ gate_pending_prs() {  # <name>: open pull request branch reviews, header "=== na
     [[ "$rn" == "$name" && "$b" =~ $PR_NAME_RE && "${b//\//@}.request" == "${f##*/}" && "$sha" =~ ^[0-9a-f]{40}$ \
        && "$lsha" == "$sha" && "$issued" =~ ^[1-9][0-9]*$ ]] || continue
     [[ "$(cat "${f%.request}.stuck" 2>/dev/null)" != "$sha" ]] || continue
-    [[ "$(hg "$(bare "$name")" rev-parse -q --verify "refs/heads/$b")" == "$sha" ]] || continue   # superseded or gone
+    [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] || continue   # superseded or gone
+    [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] || continue
     printf '=== %s %s %s %s\n' "$name" "$sha" "$issued" "$b"; cat "$f" || return 1
   done
   return 0
@@ -1213,10 +1224,10 @@ mirror_one() {  # <name>; under the release lock
   head="$(head_of hg "$d")" || return 1
   [[ -n "${gh[$head]:-}" ]] && order=("$head" "${order[@]}")   # the default branch first: the others are measured against it
   for b in "${order[@]}"; do
-    t="${gh[$b]}"; h="$(hg "$d" rev-parse -q --verify "refs/heads/$b")"
+    t="${gh[$b]}"; h="$(tip_of "$d" "$b")"
     [[ "$h" == "$t" ]] && continue
     if [[ "$b" != "$head" ]] && { [[ -z "$h" ]] || hg "$d" merge-base --is-ancestor "$h" "$t" 2>/dev/null; }; then
-      tip="$(hg "$d" rev-parse -q --verify "refs/heads/$head")"
+      tip="$(tip_of "$d" "$head")"
       [[ -n "$tip" ]] && hg "$d" merge-base --is-ancestor "$t" "$tip" 2>/dev/null && continue
     fi
     if [[ -z "$h" ]]; then

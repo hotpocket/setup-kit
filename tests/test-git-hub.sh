@@ -379,6 +379,14 @@ git -C "$W/books" push -q "$ROOT/books.git" "$TG:refs/tags/main" > /dev/null 2>&
 assert "C4c. a hub tag named main on an unreviewed commit: stage lands on the branch tip, not the tag" \
   '(( rc == 0 )) && git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/tags/main > /dev/null && [[ "$(git -C "$HUMAN/site/books" rev-parse HEAD)" == "$S1" ]]'
 git --git-dir="$ROOT/books.git" update-ref -d refs/tags/main
+# the hub's HEAD on a branch that is gone, with the three names fetch falls back to planted (Fable, git 2.53)
+git -C "$W/books" push -q "$ROOT/books.git" "$TG:refs/tags/refs/heads/gone" "$TG:refs/heads/refs/heads/gone" "$TG:refs/refs/heads/gone" > /dev/null 2>&1
+git --git-dir="$ROOT/books.git" symbolic-ref HEAD refs/heads/gone; git -C "$HUMAN/site/books" checkout -q -b gone
+cli stage books; rc=$?
+assert "C4d. hub HEAD on an absent branch, its fallback names planted: stage refuses and the clone does not move" \
+  '(( rc != 0 )) && grep -q "the hub has no branch gone" "$TMP/out" && [[ "$(git -C "$HUMAN/site/books" rev-parse HEAD)" == "$S1" ]]'
+git --git-dir="$ROOT/books.git" symbolic-ref HEAD refs/heads/main; git -C "$HUMAN/site/books" checkout -q main; git -C "$HUMAN/site/books" branch -q -D gone
+for r in refs/tags/refs/heads/gone refs/heads/refs/heads/gone refs/refs/heads/gone; do git --git-dir="$ROOT/books.git" update-ref -d "$r"; done
 
 # forward with a token: the upstream is GitHub, the box has no YubiKey in reach
 # (Brandon drives it remotely), so a fine-grained token file serves the push.

@@ -202,9 +202,12 @@ assert 'PR47. a hub tag named as the default branch: the review is still queued 
 git --git-dir="$HUBD" tag -d develop feature/k > /dev/null
 # a killed reject (planted): fix/u's lease and request back at u1
 printf '%s 9999999999 gate %s 1\n' "$u1" "$(date +%s)" > "$PRS/deck.pr/fix@u.lease"; printf 'deck fix/u %s %s\n' "$devtip" "$u1" > "$PRS/deck.pr/fix@u.request"
+pgate pending; cp "$TMP/out" "$TMP/pend-u2"
+gx="$(git -C "$W" commit-tree "$devtip^{tree}" -p "$devtip" -m gh-side-u)"; git -C "$W" push -q "$UPD" "$gx:refs/heads/fix/u"   # diverged on GitHub
 pgate "verdict deck $u1 pass --branch=fix/u --sol=task-14 --ok=t/m 'leftover lease'"; rc=$?; pcli release
+assert 'PR49. pending never serves a review at a rejected commit' '! grep -q "^=== deck $u1 " "$TMP/pend-u2" && tail -1 "$TMP/pend-u2" | grep -q "pending complete"'
 assert 'PR48. a commit already rejected is never passed on another branch; release clears that branch'"'"'s leftover review' \
-  '(( rc == 2 )) && [[ -z "$(up_tip fix/u)" && ! -e "$PRS/deck.pr/fix@u.lease" && ! -e "$PRS/deck.pr/fix@u.request" ]]'
+  '(( rc == 2 )) && [[ "$(up_tip fix/u)" == "$gx" && ! -e "$PRS/deck.pr/fix@u.lease" && ! -e "$PRS/deck.pr/fix@u.request" ]]'
 
 # provisioning: follow-only sets the hub's default branch and the hook's marker; dropping it clears the marker
 git init -q --bare -b main "$ROOT/fresh.git"
@@ -231,7 +234,7 @@ printf '%s\n' "git_hub_repos=partner/deck" "git_hub_root=$R2" "git_hub_user=$ME"
 git -C "$W" checkout -q develop; git -C "$W" push -q "$UPD" "$c9:refs/heads/develop"
 git -C "$W" checkout -q -b feature/m "$c9"; m1="$(pc m1)"; git -C "$W" push -q "$UPD" feature/m
 git -C "$W" push -q "$UPD" "$c8:refs/heads/merged/x"
-mtip() { git --git-dir="$M" rev-parse -q --verify "refs/heads/$1"; }
+mtip() { git --git-dir="$M" show-ref --verify --hash "refs/heads/$1" 2>/dev/null; }
 pcli mirror; rc=$?
 assert 'MR2. held repo: branches created from GitHub, the default branch first; one already in it is not' \
   '(( rc == 0 )) && [[ "$(mtip develop)" == "$(up_tip develop)" && "$(mtip feature/m)" == "$m1" && "$(mtip feature/a)" == "$c5" && -z "$(mtip merged/x)" ]] && [[ ! -e "$HH/.local/state/git-hub/release/deck.pr" && ! -e "$HH/.local/state/git-hub/release/deck.request" ]]'
@@ -316,6 +319,9 @@ git -C "$W" push -q "$UPD" feature/k9; mrun
 assert 'MR15. recovery never deletes from objects/pack: a pusher'"'"'s index-less pack of the same name survives' \
   '[[ -n "$pn" && -e "$M/objects/pack/pack-$pn.pack" && ! -d "$M/objects/git-hub-quarantine.planted" ]]'
 rm -f "$M/objects/pack/pack-$pn.pack"
+git -C "$W" checkout -q -b feature/pl "$c9"; pl1="$(pc pl1)"; git -C "$W" push -q "$UPD" feature/pl
+git --git-dir="$M" update-ref refs/tags/refs/heads/feature/pl "$c9"; pcli mirror
+assert 'MR16. a planted refs/tags/refs/heads/<b> does not stop the mirror creating <b>' '[[ "$(mtip feature/pl)" == "$pl1" ]]'
 rm -f "$SP/mv-kill" "$SP/mv-fail"
 
 HH="${PS_SAVE[0]}" ROOT="${PS_SAVE[1]}" GH="${PS_SAVE[2]}" GIT_HOME="${PS_SAVE[3]}" CONF="${PS_SAVE[4]}"
