@@ -200,6 +200,11 @@ rm -f "$PRS/deck.pr/feature@k".*; git --git-dir="$HUBD" tag develop "$c0"; pcli 
 assert 'PR47. a hub tag named as the default branch: the review is still queued for the branch' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@k.request" 2>/dev/null)" == "deck feature/k $devtip $k1" ]]'
 git --git-dir="$HUBD" tag -d develop feature/k > /dev/null
+# a killed reject (planted): fix/u's lease and request back at u1
+printf '%s 9999999999 gate %s 1\n' "$u1" "$(date +%s)" > "$PRS/deck.pr/fix@u.lease"; printf 'deck fix/u %s %s\n' "$devtip" "$u1" > "$PRS/deck.pr/fix@u.request"
+pgate "verdict deck $u1 pass --branch=fix/u --sol=task-14 --ok=t/m 'leftover lease'"; rc=$?; pcli release
+assert 'PR48. a commit already rejected is never passed on another branch; release clears that branch'"'"'s leftover review' \
+  '(( rc == 2 )) && [[ -z "$(up_tip fix/u)" && ! -e "$PRS/deck.pr/fix@u.lease" && ! -e "$PRS/deck.pr/fix@u.request" ]]'
 
 # provisioning: follow-only sets the hub's default branch and the hook's marker; dropping it clears the marker
 git init -q --bare -b main "$ROOT/fresh.git"
@@ -276,7 +281,7 @@ cat > "$MB/mv" <<'MVEOF'
 #!/bin/bash
 # a pack's index about to leave the quarantine: kill -9 the git-hub run ($MVF/mv-kill) or fail the move ($MVF/mv-fail)
 for a; do
-  [[ "$a" == */git-hub-quarantine.*/pack/*.idx ]] || continue
+  [[ "$a" == */git-hub-quarantine.*/pack/*.idx || "$a" == */git-hub-promote.*/pack/*.idx ]] || continue
   if [[ -e "$MVF/mv-kill" ]]; then
     rm -f "$MVF/mv-kill"; p=$PPID; pids=()
     while [[ -r /proc/$p/cmdline ]] && tr '\0' ' ' < "/proc/$p/cmdline" | grep -q 'components/git-hub/git-hub'; do
@@ -292,15 +297,25 @@ chmod +x "$MB/mv"
 mrun() { env MVF="$SP" PATH="$MB:$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" \
   bash "$KIT_DIR/components/git-hub/git-hub" mirror > "$TMP/out" 2>&1; }
 idxless() { local f; for f in "$M"/objects/pack/*.pack; do [[ -e "$f" && ! -e "${f%.pack}.idx" ]] && echo "$f"; done; }
-git -C "$W" checkout -q -b feature/k9 "$c9"; pc k91 > /dev/null; git -C "$W" push -q "$UPD" feature/k9
+git -C "$W" checkout -q -b feature/k9 "$c9"; k91="$(pc k91)"; git -C "$W" push -q "$UPD" feature/k9
 touch "$SP/mv-kill"; mrun; rc1=$?; torn="$(idxless)"
-k92="$(pc k92)"; git -C "$W" push -q "$UPD" feature/k9   # GitHub moves on before the next run: a different pack
-mrun; rc2=$?
-assert 'MR13. kill -9 between a pack'"'"'s move and its index'"'"'s: the next run undoes it and converges, no index-less pack' \
-  '(( rc1 != 0 && rc2 == 0 )) && [[ -n "$torn" && -z "$(idxless)" && "$(mtip feature/k9)" == "$k92" && -z "$(ls -d "$M"/objects/git-hub-quarantine.* 2>/dev/null)" ]]'
-pc k93 > /dev/null; git -C "$W" push -q "$UPD" feature/k9; touch "$SP/mv-fail"; mrun; rc=$?
-assert 'MR14. an index that cannot move: its pack goes back out, the run fails, the branch stays' \
-  '(( rc != 0 )) && [[ -z "$(idxless)" && "$(mtip feature/k9)" == "$k92" && -z "$(ls -d "$M"/objects/git-hub-quarantine.* 2>/dev/null)" ]]'
+touch "$TMP/github-down"; mrun; rm -f "$TMP/github-down"   # nothing can be fetched: only recovery under the lock can finish it
+assert 'MR13. kill -9 between a pack'"'"'s move and its index'"'"'s: the next run, fetching nothing, finishes the promotion' \
+  '(( rc1 != 0 )) && [[ -n "$torn" && -e "${torn%.pack}.idx" && -z "$(idxless)" && -z "$(ls -d "$M"/objects/git-hub-*.* 2>/dev/null)" ]] && git --git-dir="$M" cat-file -e "$k91^{commit}"'
+mrun; rc=$?
+assert 'MR13b. then the branch is mirrored' '(( rc == 0 )) && [[ "$(mtip feature/k9)" == "$k91" ]]'
+k92="$(pc k92)"; git -C "$W" push -q "$UPD" feature/k9; touch "$SP/mv-fail"; mrun; rc=$?
+promo="$(ls -d "$M"/objects/git-hub-promote.* 2>/dev/null)"; mid="$(mtip feature/k9)"; mrun; rc2=$?
+assert 'MR14. an index that cannot move: the run fails and keeps its promotion; the next run finishes it and mirrors' \
+  '(( rc != 0 && rc2 == 0 )) && [[ -n "$promo" && "$mid" == "$k91" && -z "$(idxless)" && -z "$(ls -d "$M"/objects/git-hub-*.* 2>/dev/null)" && "$(mtip feature/k9)" == "$k92" ]]'
+k93="$(pc k93)"; PK="$SP/pk"; mkdir -p "$PK"; pn="$(printf '%s\n' "$k93" | git -C "$W" pack-objects -q --revs "$PK/pack")"
+mkdir -p "$M/objects/git-hub-quarantine.planted/pack"
+cp "$PK/pack-$pn.pack" "$PK/pack-$pn.idx" "$M/objects/git-hub-quarantine.planted/pack/"
+cp "$PK/pack-$pn.pack" "$M/objects/pack/"   # a pusher's pack of the same name, its index not written yet
+git -C "$W" push -q "$UPD" feature/k9; mrun
+assert 'MR15. recovery never deletes from objects/pack: a pusher'"'"'s index-less pack of the same name survives' \
+  '[[ -n "$pn" && -e "$M/objects/pack/pack-$pn.pack" && ! -d "$M/objects/git-hub-quarantine.planted" ]]'
+rm -f "$M/objects/pack/pack-$pn.pack"
 rm -f "$SP/mv-kill" "$SP/mv-fail"
 
 HH="${PS_SAVE[0]}" ROOT="${PS_SAVE[1]}" GH="${PS_SAVE[2]}" GIT_HOME="${PS_SAVE[3]}" CONF="${PS_SAVE[4]}"

@@ -40,7 +40,7 @@ bare() { echo "$GIT_HUB_ROOT/$1.git"; }
 hg() { local d="$1"; shift; git -c safe.directory="$d" --git-dir="$d" "$@"; }
 # The branch HEAD names, never shortened: a tag or other ref with the same short name makes --short and
 # %(refname:short) answer "heads/<name>" (Fable reproduced it with a tag "develop"). Anything but a branch: nothing.
-head_of() { local r; r="$("$@" symbolic-ref -q HEAD 2>/dev/null)" && [[ "$r" == refs/heads/?* ]] && echo "${r#refs/heads/}"; }
+head_of() { local r; r="$("$@" symbolic-ref -q HEAD 2>/dev/null)" && [[ "$r" == refs/heads/?* ]] && printf '%s\n' "${r#refs/heads/}"; }
 held() { [[ " $(conf_get git_hub_hold '') " == *" $1 "* ]]; }   # git_hub_hold="name ...": paused by Brandon
 known() { local e; for e in $GIT_HUB_REPOS; do e="${e%%:*}"; [[ "${e##*/}" == "$1" ]] && return 0; done; return 1; }
 clone_of() {
@@ -137,39 +137,48 @@ up_git() {  # up_git <bare> <upstream> <push|fetch|ls-remote> <args...>
 # repo's own objects as its alternate), and its packs move in only when it succeeds (Fable, 2026-12-05: a fetch that
 # failed fsck still left its objects, and the next run published them). Callers hold the release lock.
 fsync_dir() { python3 -c 'import os,sys; fd=os.open(sys.argv[1], os.O_RDONLY|os.O_DIRECTORY); os.fsync(fd); os.close(fd)' "$1"; }
-fetch_unpromote() {  # <pack dir> <quarantine pack dir>: a pack moved out without its index goes away again.
-  # Only names the quarantine still holds an index for: a scan for index-less packs would hit git's own in-flight ones.
-  local dst="$1" i n
-  for i in "$2"/*.idx; do
-    [[ -e "$i" ]] || continue; n="${i##*/}"; n="${n%.idx}"
-    [[ -e "$dst/$n.idx" ]] || rm -f "$dst/$n.pack" "$dst/$n.rev" || return 1
+# A fetch that passed lands as git-hub-promote.*: from then on it only rolls forward (pack, .rev, sync, index), and
+# nothing is ever deleted from objects/pack -- pushers write there without our lock and may already hold a same-named
+# pack (Fable, 2026-12-05). A git-hub-quarantine.* never passed: it is only ever removed.
+fetch_promote() {  # <bare> <promote dir>
+  local dst="$1/objects/pack" q="$2" f n
+  mkdir -p "$dst" || return 1
+  for f in "$q"/pack/*.idx; do   # an index still here: that pack is not promoted yet
+    [[ -e "$f" ]] || continue; n="${f##*/}"; n="${n%.idx}"
+    [[ -e "$dst/$n.pack" && -e "$dst/$n.idx" ]] && continue   # already whole
+    [[ ! -e "$q/pack/$n.pack" ]] || mv -f "$q/pack/$n.pack" "$dst/" || return 1
+    [[ -e "$dst/$n.pack" ]] || { echo "git-hub: $q: $n.pack is gone -- cannot finish it" >&2; return 1; }
+    [[ ! -e "$q/pack/$n.rev" ]] || mv -f "$q/pack/$n.rev" "$dst/" || return 1
+    fsync_dir "$dst" && mv -f "$f" "$dst/" || return 1
   done
-  [[ ! -d "$dst" ]] || fsync_dir "$dst"
+  fsync_dir "$dst"
+}
+fetch_recover() {  # <bare>: finish a killed run's promotion, drop a killed run's quarantine; under the release lock
+  local q
+  for q in "$1"/objects/git-hub-promote.*; do [[ ! -d "$q" ]] || { fetch_promote "$1" "$q" && rm -rf "$q"; } || return 1; done
+  for q in "$1"/objects/git-hub-quarantine.*; do [[ ! -d "$q" ]] || rm -rf "$q" || return 1; done
+}
+fetch_recover_all() {  # every served repo, right after taking the lock: not only when a new fetch happens to be needed
+  local e d rc=0
+  for e in $GIT_HUB_REPOS; do
+    e="${e%%:*}"; d="$(bare "${e##*/}")"; [[ -d "$d/objects" ]] || continue
+    fetch_recover "$d" || { echo "git-hub: ${e##*/}: finishing an interrupted fetch failed -- the next run retries" >&2; rc=1; }
+  done
+  return "$rc"
 }
 fetch_checked() {  # <bare> <upstream> <ref>...
-  local d="$1" up="$2" q f n rc; shift 2
-  for q in "$d"/objects/git-hub-quarantine.*; do   # a killed run's: undo its half promotion, then drop it (we hold the lock)
-    [[ -d "$q" ]] || continue
-    fetch_unpromote "$d/objects/pack" "$q/pack" && rm -rf "$q" || return 1
-  done
+  local d="$1" up="$2" q p rc; shift 2
+  fetch_recover "$d" || return 1
   q="$(mktemp -d "$d/objects/git-hub-quarantine.XXXXXX")" || return 1
   GIT_OBJECT_DIRECTORY="$q" GIT_ALTERNATE_OBJECT_DIRECTORIES="$d/objects" \
   GIT_CONFIG_PARAMETERS="'fetch.fsckobjects=true' 'fetch.unpacklimit=1'" \
     up_git "$d" "$up" fetch -q --no-tags --no-write-fetch-head --refmap= "$@" 2>/dev/null 9>&-; rc=$?
-  if (( rc == 0 )) && [[ -z "$(find "$q" -mindepth 1 -maxdepth 1 ! -name pack ! -name info)" ]]; then
-    mkdir -p "$d/objects/pack" || rc=1
-    for f in "$q"/pack/*.pack; do   # each pack on disk before its index: a reader never finds an index without its pack
-      [[ -e "$f" && $rc == 0 ]] || continue
-      n="${f##*/}"; n="${n%.pack}"
-      [[ -e "$d/objects/pack/$n.idx" ]] && continue   # the same pack is already there, whole
-      mv -f "$f" "$d/objects/pack/" && { [[ ! -e "$q/pack/$n.rev" ]] || mv -f "$q/pack/$n.rev" "$d/objects/pack/"; } \
-        && fsync_dir "$d/objects/pack" && mv -f "$q/pack/$n.idx" "$d/objects/pack/" || rc=1
-    done
-    if (( rc == 0 )); then fsync_dir "$d/objects/pack" || rc=1; fi
-    (( rc == 0 )) || fetch_unpromote "$d/objects/pack" "$q/pack" || return 1   # quarantine kept: the next run undoes it
-  elif (( rc == 0 )); then rc=1; fi   # loose objects mean the pack setting did not hold: keep nothing
-  rm -rf "$q"
-  return "$rc"
+  # loose objects mean the pack setting did not hold: keep nothing
+  if (( rc != 0 )) || [[ -n "$(find "$q" -mindepth 1 -maxdepth 1 ! -name pack ! -name info)" ]]; then rm -rf "$q"; return 1; fi
+  p="$(mktemp -u "$d/objects/git-hub-promote.XXXXXX")" && mv -T "$q" "$p" && fsync_dir "$d/objects" \
+    || { [[ ! -d "$q" ]] || rm -rf "$q"; echo "git-hub: $d: could not mark the fetch for promotion" >&2; return 1; }
+  fetch_promote "$d" "$p" || { echo "git-hub: $d: promoting the fetch failed -- the next run finishes it" >&2; return 1; }
+  rm -rf "$p"
 }
 push_up() {  # one outcome per push, whether manual, content or reviewed
   local d="$1" up="$2" spec="$3" note="${4:-manual}" name src branch sha rc
@@ -270,13 +279,13 @@ cmd_stage() {
     d="git-hub-gate:$name.git"
     head="$(hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" ls-remote --symref "$d" HEAD | sed -n 's|^ref: refs/heads/\([^[:space:]]*\).*|\1|p')"
     [[ -n "$head" ]] || { echo "git-hub: gate HEAD unreadable; retry stage" >&2; return 1; }
-  else head="$(head_of hg "$d")"; fi
+  else head="$(head_of hg "$d")" || { echo "git-hub: the hub's HEAD is not a branch; nothing staged" >&2; return 1; }; fi
   cur="$(head_of git -C "$clone")"
   [[ "$cur" == "$head" ]] || { echo "git-hub: $clone is on '$cur', not $head — check out $head first" >&2; return 1; }
   if [[ -n "$(git -C "$clone" status --porcelain --untracked-files=no)" ]]; then
     echo "git-hub: $clone has uncommitted changes (dirty) — commit or stash, then stage again" >&2; return 1
   fi
-  hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" -c safe.directory="$d" -C "$clone" fetch -q "$d" "$head" || return 1
+  hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" -c safe.directory="$d" -C "$clone" fetch -q "$d" "refs/heads/$head" || return 1   # never the bare name: a tag "$head" wins it
   if [[ -n "$want" ]]; then   # the reviewed sha, not whatever main is by now
     git -c safe.directory="$d" -C "$clone" merge-base --is-ancestor "$want" FETCH_HEAD 2>/dev/null \
       || { echo "git-hub: $want is not on the hub's $head" >&2; return 1; }
@@ -830,7 +839,7 @@ release_prs() {  # release_prs <name>; under the release lock
     done
     [[ -n "$base" ]] || { echo "$name $b: no commit under ${h:0:9} is on GitHub -- not forwarded"; continue; }
     (( best > 0 )) || { echo "$name $b: ${h:0:9} adds no commit GitHub lacks -- nothing to review"; continue; }
-    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && continue
+    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
     [[ "$(cat "$p.stuck" 2>/dev/null)" == "$h" ]] && continue
     lsha=""; lexp=""; lsent=""; ltries=""; tries=1; now="$(date +%s)"
     read -r lsha lexp _ lsent ltries 2>/dev/null < "$p.lease"
@@ -876,6 +885,7 @@ release_lock() {  # one release or verdict at a time: base, lease and forward mu
 cmd_release() {
   local e name rc=0
   release_lock || return 1
+  fetch_recover_all || rc=1
   # All Git transport bounds live in hub_network_git, including manual commands.
   for e in $GIT_HUB_REPOS; do e="${e%%:*}"; release_one "${e##*/}" || rc=1; release_prs "${e##*/}" || rc=1; done
   return "$rc"
@@ -899,6 +909,8 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
   [[ "$(hg "$d" rev-parse -q --verify "refs/heads/$b")" == "$sha" ]] \
     || { echo "git-hub: ${sha:0:9} is no longer the tip of the hub's $b: its newer push gets its own review" >&2; return 2; }
   if [[ "$v" == pass ]]; then
+    [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] \
+      || { echo "git-hub: ${sha:0:9} was rejected; push a new commit to $b for a new review" >&2; return 2; }
     # Brandon's yes is on disk before the push (Fable, 2026-12-05): no log line, no forward
     # the courier's proof that this sha passed review with his yes, before the push (a crash after it leaves
     # GitHub equal to the hub, and release then closes the review); nothing else writes it
@@ -1176,6 +1188,7 @@ ${body#*$'\n'}" >/dev/null 2>&1 8>&-; then
 cmd_mirror() {
   local name rc=0
   release_lock || return 1
+  fetch_recover_all || rc=1
   while read -r name; do [[ -z "$name" ]] || mirror_one "$name" || rc=1; done < <(conf_words git_hub_mirror)
   return "$rc"
 }

@@ -373,6 +373,12 @@ cli stage books; rc=$?
 assert "C4a. stage fast-forwards a clean clone to hub main" '(( rc == 0 )) && [[ "$(git -C "$HUMAN/site/books" rev-parse HEAD)" == "$S1" ]]'
 assert "C4b. stage prints the deploy command and does NOT run it" \
   'grep -q "scripts/deploy-site.sh" "$TMP/out" && [[ ! -e "$TMP/DEPLOYED" ]]'
+# a pushed tag named like the hub's branch (Fable reproduced it on git 2.53): stage fetches the branch, not the tag
+TG="$(git -C "$W/books" commit-tree "$S1^{tree}" -p "$S1" -m "unreviewed, tagged main")"
+git -C "$W/books" push -q "$ROOT/books.git" "$TG:refs/tags/main" > /dev/null 2>&1; cli stage books; rc=$?
+assert "C4c. a hub tag named main on an unreviewed commit: stage lands on the branch tip, not the tag" \
+  '(( rc == 0 )) && git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/tags/main > /dev/null && [[ "$(git -C "$HUMAN/site/books" rev-parse HEAD)" == "$S1" ]]'
+git --git-dir="$ROOT/books.git" update-ref -d refs/tags/main
 
 # forward with a token: the upstream is GitHub, the box has no YubiKey in reach
 # (Brandon drives it remotely), so a fine-grained token file serves the push.
