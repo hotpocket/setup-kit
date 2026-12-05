@@ -194,7 +194,8 @@ push_up() {  # one outcome per push, whether manual, content or reviewed
   # a sha only: a ref name here is resolved by push, which guesses (a look-alike refs/heads/refs/heads/<b> wins it)
   [[ "$src" =~ ^[0-9a-f]{40}$ ]] || { echo "git-hub: push source must be a full sha" >&2; return 2; }
   sha="$(hg "$d" rev-parse --verify "$src^{commit}" 2>/dev/null)" || return 2
-  up_git "$d" "$up" push "$spec" 9>&-; rc=$?   # children never keep the release lock
+  # "<sha>^{commit}", never the bare sha: push takes a hub ref named like it (refs/heads/<sha>, refs/tags/<sha>) first
+  up_git "$d" "$up" push "$src^{commit}:${spec#*:}" 9>&-; rc=$?   # children never keep the release lock
   if (( rc == 0 )); then rlog "$name $branch ${sha:0:9}: forwarded ($note)"
   elif (( rc == 124 || rc == 137 )); then rlog "$name $branch ${sha:0:9}: $note forward timed out -- retry"
   else rlog "$name $branch ${sha:0:9}: $note forward refused upstream"; fi
@@ -276,6 +277,7 @@ cmd_forward() {
 cmd_stage() {
   local name="${1:?usage: git-hub stage <name> [sha]}" want="${2:-}" d clone head cur dep tip
   known "$name" || { echo "git-hub: $name is not in git_hub_repos" >&2; return 2; }
+  [[ -z "$want" || "$want" =~ ^[0-9a-f]{40}$ ]] || { echo "git-hub: stage takes the full 40-character sha" >&2; return 2; }
   # review-all (.configs): a clone must only ever run released commits; stage
   # would check out whatever the hub holds. Clones update through configs-autopull.
   hub_review_all "$name" && { echo "git-hub: $name is review-all: stage refuses (it would check out unreleased commits). Clones follow the release (configs-autopull)." >&2; return 1; }
@@ -975,6 +977,8 @@ cmd_verdict() {
   release_lock || return 1
   d="$(bare "$name")"; up=""; b="$(head_of hg "$d")"
   hub_review_only "$name" || up="$(hg "$d" config --get hub.upstream)"
+  # the full sha only: rev-parse takes a ref named like a short one (a branch <sha9> at another commit) first
+  [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || { echo "git-hub: verdict takes the full 40-character sha" >&2; return 2; }
   sha="$(hg "$d" rev-parse -q --verify "$sha^{commit}")" || { echo "git-hub: no such commit in $name" >&2; return 2; }
   # A pull request verdict names its branch, and only that branch's open review at this sha takes it (Fable,
   # 2026-12-05: a sha alone can be another branch's tip, which would spend his yes on a branch he did not name).
@@ -984,7 +988,7 @@ cmd_verdict() {
     verdict_pr "$name" "$d" "$up" "$pb" "$sha" "$v" "$solnote$oknote" "$line" "$ok"; return
   fi
   if pr_lease_open "$name" "$sha"; then
-    echo "git-hub: ${sha:0:9} is an open pull request branch review: name it, verdict $name ${sha:0:9} $v --branch=<branch> ..." >&2; return 2
+    echo "git-hub: ${sha:0:9} is an open pull request branch review: name it, verdict $name $sha $v --branch=<branch> ..." >&2; return 2
   fi
   if [[ "$v" == pass ]] && follow_only "$name"; then
     echo "git-hub: ${sha:0:9} is not an open pull request branch review, and $name's $b follows GitHub: nothing to forward" >&2; return 2

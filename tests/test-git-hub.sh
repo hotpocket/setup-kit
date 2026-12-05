@@ -407,12 +407,12 @@ S
 chmod +x "$BIN/git"; : > "$TMP/gh.calls"
 cli forward wbt
 assert "C5a. no token file: forwards over the ssh upstream (the human's key)" \
-  'grep -q "push git@github.com:acme/wbt.git $(git --git-dir="$ROOT/wbt.git" rev-parse refs/heads/main):refs/heads/main" "$TMP/gh.calls"'
+  'grep -q "push git@github.com:acme/wbt.git $(git --git-dir="$ROOT/wbt.git" rev-parse refs/heads/main)^{commit}:refs/heads/main" "$TMP/gh.calls"'
 mkdir -p "$HH/.config/setup-kit"; printf 'tok123\n' > "$HH/.config/setup-kit/hub-forward-token"; : > "$TMP/gh.calls"
 cli forward wbt
 AUTH="Authorization: Basic $(printf 'x-access-token:tok123' | base64 -w0)"
 assert "C5b. token file: forwards over https with the token as a header, not in argv or output" \
-  'grep -qF "push https://github.com/acme/wbt.git $(git --git-dir="$ROOT/wbt.git" rev-parse refs/heads/main):refs/heads/main|http.https://github.com/.extraHeader|$AUTH" "$TMP/gh.calls" && ! grep -q "tok123" "$TMP/out" && ! cut -d"|" -f1 "$TMP/gh.calls" | grep -q tok123'
+  'grep -qF "push https://github.com/acme/wbt.git $(git --git-dir="$ROOT/wbt.git" rev-parse refs/heads/main)^{commit}:refs/heads/main|http.https://github.com/.extraHeader|$AUTH" "$TMP/gh.calls" && ! grep -q "tok123" "$TMP/out" && ! cut -d"|" -f1 "$TMP/gh.calls" | grep -q tok123'
 rm -f "$BIN/git"
 
 # ---------------------------------------------------------------- R. release
@@ -572,8 +572,15 @@ assert "R20. a late verdict for an older sha does not clear the newer lease" \
 cli release
 assert "R20b. ...so no duplicate review opens" '[[ "$(calls)" == "$n0" ]]'
 cp "$TMP/role/hub.conf" "$TMP/hub.conf.bak"; sed -i '/^git_hub_deploy=/d' "$TMP/role/hub.conf"
+XU="$(git -C "$W/books" commit-tree "$C10^{tree}" -p "$C10" -m "unreviewed, named like the reviewed sha")"
+git -C "$W/books" push -q "$ROOT/books.git" "$XU:refs/heads/$C10" "$XU:refs/heads/${C10:0:9}" > /dev/null 2>&1
+cli verdict books "${C10:0:9}" pass --sol=sol-test "short sha"; rs=$?; cp "$TMP/out" "$TMP/short.out"
+cli stage books "${C10:0:9}"; rst=$?
+assert "R21b. a short sha is refused by verdict and stage (a branch named like it would win)" \
+  '(( rs == 2 && rst == 2 )) && grep -q "full 40-character sha" "$TMP/short.out" && [[ "$(upsha)" != "$XU" ]]'
 cli verdict books "$C10" pass --sol=sol-test "no deploy entry"; rc=$?
-assert "R21. pass on a repo with no deploy entry exits 0" '(( rc == 0 )) && [[ "$(upsha)" == "$C10" ]]'
+git --git-dir="$ROOT/books.git" update-ref -d "refs/heads/$C10"; git --git-dir="$ROOT/books.git" update-ref -d "refs/heads/${C10:0:9}"
+assert "R21. pass on a repo with no deploy entry exits 0, and forwards the reviewed sha though a hub branch is named like it" '(( rc == 0 )) && [[ "$(upsha)" == "$C10" ]]'
 cp "$TMP/hub.conf.bak" "$TMP/role/hub.conf"; cli release
 # stage the reviewed sha, not whatever main is now
 wcommit lib/newer.py

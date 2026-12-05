@@ -59,8 +59,11 @@ assert 'PR7. a pass without Brandon'"'"'s yes is refused; nothing forwarded' \
   '(( rc == 2 )) && grep -q "needs Brandon'"'"'s yes" "$TMP/out" && [[ -z "$(up_tip feature/a)" ]]'
 pgate "verdict deck $c1 pass --branch=feature/a --sol=task-1 --ok=th!x 'checked'"; rc=$?
 assert 'PR8. a malformed yes is refused at the gate' '(( rc == 2 )) && grep -q refused "$TMP/out" && [[ -z "$(up_tip feature/a)" ]]'
+XT="$(git -C "$W" commit-tree "$c1^{tree}" -p "$c1" -m "unreviewed, tagged like the reviewed sha")"
+git -C "$W" push -q "$HUBD" "$XT:refs/tags/$c1"
 pgate "verdict deck $c1 pass --branch=feature/a --sol=task-1 --ok=mcp:launch:abc/message:42 'checked the range'"; rc=$?
-assert 'PR9. a pass with his yes forwards exactly that sha to the same branch and records proof' \
+git --git-dir="$HUBD" update-ref -d "refs/tags/$c1"
+assert 'PR9. a pass with his yes forwards exactly that sha to the same branch (though a hub tag is named like it) and records proof' \
   '(( rc == 0 )) && [[ "$(up_tip feature/a)" == "$c1" && "$(cat "$PRS/deck.reviewed.d/$c1")" == "feature/a mcp:launch:abc/message:42" && ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.lease" ]]'
 assert 'PR10. his yes is in release.log before the forward line' \
   'y="$(grep -n "forwarding pull request branch on Brandon'"'"'s yes mcp:launch:abc/message:42" "$PLOG" | head -1 | cut -d: -f1)"; f="$(grep -n "feature/a ${c1:0:9}: forwarded" "$PLOG" | head -1 | cut -d: -f1)"; [[ -n "$y" && -n "$f" ]] && (( y < f ))'
