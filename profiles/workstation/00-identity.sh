@@ -67,8 +67,10 @@ else
   ok "not a kvm guest ($(virt_context)) — no guest agent needed"
 fi
 
-# Group memberships — only for groups that exist (created by their packages)
-for g in docker kvm libvirt dialout; do
+# Group memberships — only for groups that exist (created by their packages).
+# Never docker: it is root for any process of the user, and rootless Docker
+# (the default) needs none; rootful mode adds it in 07-components (Fable ruling 14).
+for g in kvm libvirt dialout; do
   getent group "$g" >/dev/null || continue
   if id -nG "$USER" | grep -qw "$g"; then
     ok "user in group $g"
