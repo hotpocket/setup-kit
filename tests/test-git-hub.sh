@@ -573,7 +573,9 @@ cli release
 assert "R20b. ...so no duplicate review opens" '[[ "$(calls)" == "$n0" ]]'
 cp "$TMP/role/hub.conf" "$TMP/hub.conf.bak"; sed -i '/^git_hub_deploy=/d' "$TMP/role/hub.conf"
 XU="$(git -C "$W/books" commit-tree "$C10^{tree}" -p "$C10" -m "unreviewed, named like the reviewed sha")"
-git -C "$W/books" push -q "$ROOT/books.git" "$XU:refs/heads/$C10" "$XU:refs/heads/${C10:0:9}" > /dev/null 2>&1
+git -C "$W/books" push -q "$ROOT/books.git" "$XU:refs/heads/$C10" "$XU:refs/heads/${C10:0:9}"
+assert "R21a. fixture: hub branches named like the reviewed sha and its short form, at the unreviewed commit" \
+  '[[ "$(git --git-dir="$ROOT/books.git" show-ref --verify --hash "refs/heads/$C10")" == "$XU" && "$(git --git-dir="$ROOT/books.git" show-ref --verify --hash "refs/heads/${C10:0:9}")" == "$XU" ]]'
 cli verdict books "${C10:0:9}" pass --sol=sol-test "short sha"; rs=$?; cp "$TMP/out" "$TMP/short.out"
 cli stage books "${C10:0:9}"; rst=$?
 assert "R21b. a short sha is refused by verdict and stage (a branch named like it would win)" \

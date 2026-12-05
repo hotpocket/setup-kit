@@ -38,8 +38,9 @@ fetch() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o Connect
 # The source's tip by its exact name. fetch and ls-remote guess: with refs/released/master absent they take
 # refs/tags/refs/released/master or refs/heads/refs/released/master, which any hub pusher can create (Fable,
 # 2026-12-05, git 2.53; the class "a qualified ref name given to a resolver that guesses").
-exact_tip() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
-  timeout 120 git "${SAFE[@]}" ls-remote "$src" "$src_ref" 2>/dev/null | awk -v r="$src_ref" '$2 == r {print $1}'; }
+exact_tip() { local out; out="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+  timeout 120 git "${SAFE[@]}" ls-remote "$src" "$src_ref" 2>/dev/null)" || return 1
+  awk -v r="$src_ref" '$2 == r {print $1}' <<< "$out"; }
 
 (( $# == 4 )) || { echo "usage: configs-autopull <checkout> <remote> <url> <ref>" >&2; exit 2; }
 repo="$1" src="$2" src_url="$3" src_ref="$4"
@@ -85,8 +86,7 @@ if ! clean; then
   refuse "tracked files changed: $(g diff HEAD --name-only | head -5 | tr '\n' ' ')"
 fi
 
-tip="$(exact_tip)"
-if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || ! fetch "$src" "+$src_ref:$LANDED" \
+if ! tip="$(exact_tip)" || ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || ! fetch "$src" "+$src_ref:$LANDED" \
    || [[ "$(g rev-parse --verify --quiet "$LANDED^{commit}")" != "$tip" ]] || ! g update-ref "$REL" "$tip"; then
   # Git truncates FETCH_HEAD even on a failed fetch, so keep our own stamp.
   [[ -n "$(find "$gitdir/configs-autopull.fetched" -mmin -$((SOURCE_SILENT_HOURS * 60)) 2>/dev/null)" ]] \

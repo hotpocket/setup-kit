@@ -285,7 +285,7 @@ cmd_stage() {
   [[ -d "$clone/.git" ]] || { echo "git-hub: no working clone at $clone" >&2; return 2; }
   if [[ -n "$(conf_get git_hub_gate '')" ]]; then
     d="git-hub-gate:$name.git"
-    head="$(hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" ls-remote --symref "$d" HEAD | sed -n 's|^ref: refs/heads/\([^[:space:]]*\).*|\1|p')"
+    head="$(hub_network_git "$GIT_HUB_NETWORK_TIMEOUT" ls-remote --symref "$d" HEAD | sed -n 's|^ref: refs/heads/\([^[:space:]]*\)[[:space:]]HEAD$|\1|p')"   # HEAD's row only: the pattern also matches <x>/HEAD
     [[ -n "$head" ]] || { echo "git-hub: gate HEAD unreadable; retry stage" >&2; return 1; }
   else head="$(head_of hg "$d")" || { echo "git-hub: the hub's HEAD is not a branch; nothing staged" >&2; return 1; }; fi
   cur="$(head_of git -C "$clone")"

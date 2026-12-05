@@ -215,6 +215,10 @@ echo "git_hub_root=$SL/no-local-hub" >> "$CONF"
 # stage remote source while still honoring exact reviewed sha, dirty and diverged refusals.
 git -C "$GIT_HOME/books" reset -q --hard "$base"; ccli stage books "$sha"; rc=$?
 assert 'S28. reviewer stage fetches remote gate and stops at reviewed sha' '(( rc == 0 )) && [[ "$(git -C "$GIT_HOME/books" rev-parse HEAD)" == "$sha" ]]'
+git --git-dir="$ROOT/books.git" symbolic-ref refs/remotes/zz/HEAD refs/heads/main   # its row also matches "HEAD"
+git -C "$GIT_HOME/books" reset -q --hard "$base"; ccli stage books "$sha"; rc=$?
+git --git-dir="$ROOT/books.git" symbolic-ref --delete refs/remotes/zz/HEAD
+assert 'S28b. a symbolic ref ending in /HEAD on the gate: stage still reads the gate HEAD alone' '(( rc == 0 )) && [[ "$(git -C "$GIT_HOME/books" rev-parse HEAD)" == "$sha" ]]'
 echo dirty > "$GIT_HOME/books/tracked"; git -C "$GIT_HOME/books" add tracked; ccli stage books "$tip"; rc=$?
 assert 'S29. remote stage still refuses dirty clone' '(( rc != 0 )) && grep -qi dirty "$TMP/out"'
 git -C "$GIT_HOME/books" reset -q --hard "$base"; git -C "$GIT_HOME/books" commit -q --allow-empty -m diverged; ccli stage books "$sha"; rc=$?
