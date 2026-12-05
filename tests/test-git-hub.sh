@@ -365,6 +365,12 @@ assert "C2c. forward of a slash-named branch succeeds and pushes it upstream" \
 cli status
 assert "C2d. then status says the slash-named branch is forwarded" \
   'grep -q "books  feature/slash .* forwarded" "$TMP/out" && ! grep -q "feature/slash.*not forwarded" "$TMP/out"'
+SL="$(git --git-dir="$ROOT/books.git" rev-parse refs/heads/feature/slash)"; NC="$(git --git-dir="$ROOT/books.git" commit-tree "$SL^{tree}" -p "$SL" -m "slash moved")"
+git --git-dir="$ROOT/books.git" update-ref refs/heads/feature/slash "$NC"; git --git-dir="$ROOT/books.git" update-ref refs/refs/heads/feature/slash "$SL"
+cli forward books feature/slash; rc=$?
+assert "C2e. a look-alike refs/refs/heads/<b> planted on the hub: forward pushes the branch's own tip" \
+  '(( rc == 0 )) && [[ "$(git --git-dir="$GH/acme/books.git" rev-parse -q --verify refs/heads/feature/slash)" == "$NC" ]]'
+git --git-dir="$ROOT/books.git" update-ref -d refs/refs/heads/feature/slash
 echo dirt > "$HUMAN/site/books/dirt"; git -C "$HUMAN/site/books" add dirt
 cli stage books; rc=$?
 assert "C3. stage refuses a dirty clone" '(( rc != 0 )) && grep -qi "dirty\|uncommitted" "$TMP/out"'
@@ -401,12 +407,12 @@ S
 chmod +x "$BIN/git"; : > "$TMP/gh.calls"
 cli forward wbt
 assert "C5a. no token file: forwards over the ssh upstream (the human's key)" \
-  'grep -q "push git@github.com:acme/wbt.git refs/heads/main:refs/heads/main" "$TMP/gh.calls"'
+  'grep -q "push git@github.com:acme/wbt.git $(git --git-dir="$ROOT/wbt.git" rev-parse refs/heads/main):refs/heads/main" "$TMP/gh.calls"'
 mkdir -p "$HH/.config/setup-kit"; printf 'tok123\n' > "$HH/.config/setup-kit/hub-forward-token"; : > "$TMP/gh.calls"
 cli forward wbt
 AUTH="Authorization: Basic $(printf 'x-access-token:tok123' | base64 -w0)"
 assert "C5b. token file: forwards over https with the token as a header, not in argv or output" \
-  'grep -qF "push https://github.com/acme/wbt.git refs/heads/main:refs/heads/main|http.https://github.com/.extraHeader|$AUTH" "$TMP/gh.calls" && ! grep -q "tok123" "$TMP/out" && ! cut -d"|" -f1 "$TMP/gh.calls" | grep -q tok123'
+  'grep -qF "push https://github.com/acme/wbt.git $(git --git-dir="$ROOT/wbt.git" rev-parse refs/heads/main):refs/heads/main|http.https://github.com/.extraHeader|$AUTH" "$TMP/gh.calls" && ! grep -q "tok123" "$TMP/out" && ! cut -d"|" -f1 "$TMP/gh.calls" | grep -q tok123'
 rm -f "$BIN/git"
 
 # ---------------------------------------------------------------- R. release
@@ -481,6 +487,18 @@ git -C "$W/books" push -q "$ROOT/books.git" "$C2:refs/released/other" >/dev/null
 git --git-dir="$ROOT/books.git" config --replace-all receive.hideRefs refs/released
 assert "RP5. the update hook refuses pushes to refs/released* with the guard unset or negated" \
   '(( rp != 0 && rq != 0 )) && [[ "$(git --git-dir="$ROOT/books.git" rev-parse refs/released/main)" == "$C1" ]] && ! git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/other >/dev/null'
+# a pushed look-alike branch refs/heads/refs/released/main, with the real released ref absent (Fable, git 2.53)
+relx() { git --git-dir="$ROOT/books.git" show-ref --verify --hash refs/released/main 2>/dev/null; }
+git --git-dir="$ROOT/books.git" update-ref -d refs/released/main
+EV="$(git -C "$W/books" commit-tree "$C1^{tree}" -p "$C1" -m "unreviewed look-alike")"   # not in main: prune keeps it
+git -C "$W/books" push -q "$ROOT/books.git" "$EV:refs/heads/refs/released/main" >/dev/null 2>&1; cli release
+assert "RP6. released ref absent, a look-alike branch at another commit: release still publishes the real one" \
+  'git --git-dir="$ROOT/books.git" show-ref -q --verify refs/heads/refs/released/main && [[ "$(relx)" == "$C1" ]]'
+git --git-dir="$ROOT/books.git" update-ref -d refs/released/main; git --git-dir="$ROOT/books.git" update-ref -d refs/heads/refs/released/main
+git -C "$W/books" push -q "$ROOT/books.git" "$C1:refs/tags/refs/released/main" >/dev/null 2>&1; cli release
+assert "RP7. a look-alike tag at the very commit to publish: still published" \
+  'git --git-dir="$ROOT/books.git" show-ref -q --verify refs/tags/refs/released/main && [[ "$(relx)" == "$C1" ]]'
+git --git-dir="$ROOT/books.git" update-ref -d refs/tags/refs/released/main
 cli verdict books "$C2" reject "breaks run.sh"
 cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R7a. reject: upstream unchanged, the same sha is not reviewed again" \

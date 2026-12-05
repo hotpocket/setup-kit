@@ -91,6 +91,11 @@ fresh; pull; commit "$C" mine local.md; pull; route "$TMP/gone.git"; pull
 assert 'unreleased commit, then the source goes away: stays refused, never turns green' '(( rc == 1 )) && grep -q "REFUSED: release source unreachable, and HEAD is not in the last release" "$TMP/out"'
 fresh; git --git-dir="$HUB" tag v-evil "$(git -C "$W" rev-parse HEAD)"; pull
 assert 'the fetch brings in no tags' '(( rc == 0 )) && at HEAD && [[ -z "$(git -C "$C" tag -l v-evil)" ]]'
+fresh; pull; rel0="$(git -C "$C" rev-parse refs/configs-autopull/released)"; head0="$(git -C "$C" rev-parse HEAD)"
+commit "$W" evil rules.md; git -C "$W" push -q origin "HEAD:refs/heads/refs/released/master" "HEAD:refs/tags/refs/released/master"
+git --git-dir="$HUB" update-ref -d refs/released/master; pull
+assert 'released ref absent, a look-alike branch and tag planted: HEAD and the private ref unchanged' \
+  '[[ -n "$rel0" && "$(git -C "$C" rev-parse HEAD)" == "$head0" && "$(git -C "$C" rev-parse refs/configs-autopull/released)" == "$rel0" ]] && ! grep -q evil "$C/rules.md"'
 fresh; pull; git -C "$C" checkout -qb side; route "$TMP/gone.git"; pull
 assert 'other branch with the hub unreachable: still refused' '(( rc == 1 )) && grep -q "REFUSED: on side" "$TMP/out"'
 fresh; pull; echo edit > "$C/rules.md"; route "$TMP/gone.git"; pull

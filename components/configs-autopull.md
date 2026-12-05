@@ -55,7 +55,12 @@ runs `~/.local/lib/setup-kit/configs-autopull <checkout> <remote> <url> <ref>`:
 | `index.lock` older | refused (a killed git); inspect, then remove it |
 | another run holds the lock | skipped |
 
-The fetch goes to a private ref (`refs/configs-autopull/released`) with
+The source's tip is read first by its exact name (`ls-remote`, filtered to that
+refname): fetch would otherwise take a look-alike such as
+`refs/tags/refs/released/master` when the real ref is absent. Anything but one
+full sha is a failed fetch. The fetch lands in `refs/configs-autopull/fetched`
+and must equal that tip before the private ref (`refs/configs-autopull/released`)
+moves. It runs with
 `--refmap=`, `--no-tags` and `--no-recurse-submodules`; every git call runs with
 `core.hooksPath=/dev/null`; the unit sets `PATH=/usr/bin:/bin`.
 It never resets, stashes, rebases, checks out or pushes, and touches no other repo.

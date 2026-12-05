@@ -16,6 +16,7 @@ BRANCH=master
 STALE_LOCK_MIN=10      # an index.lock older than this is a killed git, not a busy one
 SOURCE_SILENT_HOURS=24 # failed fetches stay quiet until the last good one is this old
 REL=refs/configs-autopull/released   # private ref: no remote-tracking config can move it
+LANDED=refs/configs-autopull/fetched # where a fetch lands before it is checked against the exact tip
 
 say() { echo "configs-autopull: $*"; }
 refuse() { say "REFUSED: $* (nothing changed)"; exit 1; }
@@ -34,6 +35,11 @@ durable() {  # durable <file> <text>: same-dir temp, fsync, rename, fsync the di
 }
 fetch() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
   timeout 120 git "${SAFE[@]}" fetch --quiet --no-tags --no-recurse-submodules --refmap= "$@" 2>&1; }
+# The source's tip by its exact name. fetch and ls-remote guess: with refs/released/master absent they take
+# refs/tags/refs/released/master or refs/heads/refs/released/master, which any hub pusher can create (Fable,
+# 2026-12-05, git 2.53; the class "a qualified ref name given to a resolver that guesses").
+exact_tip() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
+  timeout 120 git "${SAFE[@]}" ls-remote "$src" "$src_ref" 2>/dev/null | awk -v r="$src_ref" '$2 == r {print $1}'; }
 
 (( $# == 4 )) || { echo "usage: configs-autopull <checkout> <remote> <url> <ref>" >&2; exit 2; }
 repo="$1" src="$2" src_url="$3" src_ref="$4"
@@ -79,7 +85,9 @@ if ! clean; then
   refuse "tracked files changed: $(g diff HEAD --name-only | head -5 | tr '\n' ' ')"
 fi
 
-if ! fetch "$src" "+$src_ref:$REL"; then
+tip="$(exact_tip)"
+if ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || ! fetch "$src" "+$src_ref:$LANDED" \
+   || [[ "$(g rev-parse --verify --quiet "$LANDED^{commit}")" != "$tip" ]] || ! g update-ref "$REL" "$tip"; then
   # Git truncates FETCH_HEAD even on a failed fetch, so keep our own stamp.
   [[ -n "$(find "$gitdir/configs-autopull.fetched" -mmin -$((SOURCE_SILENT_HOURS * 60)) 2>/dev/null)" ]] \
     || refuse "no good fetch of the release source in ${SOURCE_SILENT_HOURS}h"

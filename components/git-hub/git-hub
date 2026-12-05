@@ -191,6 +191,8 @@ push_up() {  # one outcome per push, whether manual, content or reviewed
     echo "git-hub: refused unsafe push refspec" >&2; return 2
   fi
   src="${spec%%:*}"; branch="${spec#*:}"; branch="${branch#refs/heads/}"
+  # a sha only: a ref name here is resolved by push, which guesses (a look-alike refs/heads/refs/heads/<b> wins it)
+  [[ "$src" =~ ^[0-9a-f]{40}$ ]] || { echo "git-hub: push source must be a full sha" >&2; return 2; }
   sha="$(hg "$d" rev-parse --verify "$src^{commit}" 2>/dev/null)" || return 2
   up_git "$d" "$up" push "$spec" 9>&-; rc=$?   # children never keep the release lock
   if (( rc == 0 )); then rlog "$name $branch ${sha:0:9}: forwarded ($note)"
@@ -264,7 +266,7 @@ cmd_forward() {
     [[ -n "$only" && "$b" != "$only" ]] && continue
     echo "$name $b ${sha:0:9} → $up$([[ ( -s "$stem" || -e "$stem.cred" ) && "$up" == git@github.com:* ]] && echo " (token)")"
     # no --force, ever: a non-fast-forward is refused upstream and merged by hand
-    if push_up "$d" "$up" "refs/heads/$b:refs/heads/$b" manual; then
+    if push_up "$d" "$up" "$sha:refs/heads/$b" manual; then
       atomic "$STATE/$name/$b" "$sha" || return 1   # b may hold a slash: atomic makes its own parent
     else rc=1; echo "git-hub: $name $b not forwarded (upstream refused — fetch it, merge, push to the hub)" >&2; fi
   done < <(hg "$d" for-each-ref --format='%(refname:lstrip=2) %(objectname)' refs/heads)
@@ -297,10 +299,10 @@ cmd_stage() {
   [[ "$(git -C "$clone" rev-parse -q --verify 'FETCH_HEAD^{commit}')" == "$tip" ]] \
     || { echo "git-hub: the fetch did not bring the hub's $head tip; nothing staged" >&2; return 1; }
   if [[ -n "$want" ]]; then   # the reviewed sha, not whatever main is by now
-    git -c safe.directory="$d" -C "$clone" merge-base --is-ancestor "$want" FETCH_HEAD 2>/dev/null \
+    git -c safe.directory="$d" -C "$clone" merge-base --is-ancestor "$want" "$tip" 2>/dev/null \
       || { echo "git-hub: $want is not on the hub's $head" >&2; return 1; }
   fi
-  git -C "$clone" merge -q --ff-only "${want:-FETCH_HEAD}" \
+  git -C "$clone" merge -q --ff-only "${want:-$tip}" \
     || { echo "git-hub: $clone has diverged from the hub's $head — merge by hand" >&2; return 1; }
   [[ -z "$want" || "$(git -C "$clone" rev-parse HEAD)" == "$(git -C "$clone" rev-parse "$want^{commit}")" ]] \
     || { echo "git-hub: $clone is not at $want after staging -- not deploying" >&2; return 1; }
@@ -635,7 +637,7 @@ publish_released() {  # <name> <bare> <branch> <sha>: refs/released/<branch> = w
     || { echo "$name: receive.hideRefs lacks refs/released -- released ref not published"; return 0; }
   [[ "$(hg "$d" config --get hub.releasedCutover 2>/dev/null)" == done ]] \
     || { echo "$name: released-ref cutover not done (run the hub install) -- released ref not published"; return 0; }
-  cur="$(hg "$d" rev-parse -q --verify "refs/released/$b")"
+  cur="$(hg "$d" show-ref --verify --hash "refs/released/$b" 2>/dev/null)"   # exact: a look-alike branch must not count
   [[ "$cur" == "$sha" ]] && return 0
   hg "$d" update-ref "refs/released/$b" "$sha" "${cur:-}" \
     && rlog "$name $b released ref ${cur:0:9} -> ${sha:0:9}"
