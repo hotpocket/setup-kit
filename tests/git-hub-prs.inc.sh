@@ -178,6 +178,29 @@ pgate "verdict deck $w1 pass --branch=feature/w-alt --sol=task-10 --ok=t/m 'same
 assert 'PR39. a sha already passed for one branch is not passed again for another' \
   '(( rc == 2 )) && grep -q "already passed review as feature/w" "$TMP/out" && [[ -z "$(up_tip feature/w-alt)" ]]'
 
+# release review of da93be1: follow-up fixes
+git -C "$W" checkout -q -b feature/u "$devtip"; u1="$(pc u1)"; git -C "$W" branch -q fix/u "$u1"; git -C "$W" push -q "$HUBD" feature/u fix/u; pcli release
+pgate "verdict deck $u1 reject --branch=feature/u 'fails the gate'"; rc=$?; pgate pending; cp "$TMP/out" "$TMP/pend-u"
+pgate "verdict deck $u1 pass --branch=fix/u --sol=task-12 --ok=t/m 'the other branch'"; rc2=$?
+assert 'PR43. a reject closes every open review at that commit: pending shows neither branch, a pass on the other is refused' \
+  '(( rc == 0 && rc2 != 0 )) && ! grep -q "^=== deck $u1 " "$TMP/pend-u" && [[ ! -e "$PRS/deck.pr/fix@u.lease" && -z "$(up_tip fix/u)" ]]'
+git -C "$W" checkout -q -b feature/x "$devtip"; git -C "$W" commit -q --allow-empty -m "key AKIA$(printf 'Q%.0s' {1..16})"
+x1="$(git -C "$W" rev-parse HEAD)"; git -C "$W" push -q "$HUBD" feature/x; pcli release
+sed -i "1s/ $x1\$/ $devtip/" "$PRS/deck.pr/feature@x.request"   # planted: a request that names another commit than its lease
+pgate "verdict deck $x1 pass --branch=feature/x --sol=task-13 --ok=t/m 'request names another commit'"; rc=$?
+assert 'PR44. a pass whose open request names another commit is refused' '(( rc != 0 )) && [[ -z "$(up_tip feature/x)" ]]'
+pcli release
+assert 'PR45. a request rewritten under its lease keeps the hold reason' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@x.request")" == "deck feature/x $devtip $x1" ]] && grep -q "Held from unattended forward: possible secret" "$PRS/deck.pr/feature@x.request"'
+git -C "$W" checkout -q -b feature/k "$devtip"; k1="$(pc k1)"; git -C "$W" push -q "$HUBD" feature/k
+git --git-dir="$HUBD" tag feature/k "$devtip"; pcli release
+assert 'PR46. a hub tag named as a pull request branch: the review is still queued for the branch' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@k.request" 2>/dev/null)" == "deck feature/k $devtip $k1" ]]'
+rm -f "$PRS/deck.pr/feature@k".*; git --git-dir="$HUBD" tag develop "$c0"; pcli release
+assert 'PR47. a hub tag named as the default branch: the review is still queued for the branch' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@k.request" 2>/dev/null)" == "deck feature/k $devtip $k1" ]]'
+git --git-dir="$HUBD" tag -d develop feature/k > /dev/null
+
 # provisioning: follow-only sets the hub's default branch and the hook's marker; dropping it clears the marker
 git init -q --bare -b main "$ROOT/fresh.git"
 echo 'git_hub_follow_only="deck=develop fresh=develop"' >> "$CONF"
@@ -246,6 +269,39 @@ git -C "$W" mv harmless .gitmodules; git -C "$W" commit -q -m e2; e2="$(git -C "
 git -C "$W" push -q "$UPD" feature/evil; pcli mirror; rc1=$?; pcli mirror; rc2=$?
 assert 'MR12. a fetch that fails fsck keeps nothing: two runs later the branch has not moved and the commit is absent' \
   '[[ "$(mtip feature/evil)" == "$e1" ]] && (( rc1 != 0 && rc2 != 0 )) && ! git --git-dir="$M" cat-file -e "$e2" 2>/dev/null && [[ -z "$(ls -d "$M"/objects/git-hub-quarantine.* 2>/dev/null)" ]]'
+# a pack promoted without its index: kill -9 between the two moves, or the index's move failing
+git -C "$W" push -q "$UPD" :refs/heads/feature/evil   # its fsck failure would fail every later fetch
+MB="$SP/mvbin"; mkdir -p "$MB"
+cat > "$MB/mv" <<'MVEOF'
+#!/bin/bash
+# a pack's index about to leave the quarantine: kill -9 the git-hub run ($MVF/mv-kill) or fail the move ($MVF/mv-fail)
+for a; do
+  [[ "$a" == */git-hub-quarantine.*/pack/*.idx ]] || continue
+  if [[ -e "$MVF/mv-kill" ]]; then
+    rm -f "$MVF/mv-kill"; p=$PPID; pids=()
+    while [[ -r /proc/$p/cmdline ]] && tr '\0' ' ' < "/proc/$p/cmdline" | grep -q 'components/git-hub/git-hub'; do
+      pids+=("$p"); p="$(awk '{print $4}' "/proc/$p/stat")"
+    done
+    (( ${#pids[@]} )) && kill -9 "${pids[@]}"; exit 1
+  fi
+  [[ -e "$MVF/mv-fail" ]] && { rm -f "$MVF/mv-fail"; exit 1; }
+done
+exec /usr/bin/mv "$@"
+MVEOF
+chmod +x "$MB/mv"
+mrun() { env MVF="$SP" PATH="$MB:$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SP" \
+  bash "$KIT_DIR/components/git-hub/git-hub" mirror > "$TMP/out" 2>&1; }
+idxless() { local f; for f in "$M"/objects/pack/*.pack; do [[ -e "$f" && ! -e "${f%.pack}.idx" ]] && echo "$f"; done; }
+git -C "$W" checkout -q -b feature/k9 "$c9"; pc k91 > /dev/null; git -C "$W" push -q "$UPD" feature/k9
+touch "$SP/mv-kill"; mrun; rc1=$?; torn="$(idxless)"
+k92="$(pc k92)"; git -C "$W" push -q "$UPD" feature/k9   # GitHub moves on before the next run: a different pack
+mrun; rc2=$?
+assert 'MR13. kill -9 between a pack'"'"'s move and its index'"'"'s: the next run undoes it and converges, no index-less pack' \
+  '(( rc1 != 0 && rc2 == 0 )) && [[ -n "$torn" && -z "$(idxless)" && "$(mtip feature/k9)" == "$k92" && -z "$(ls -d "$M"/objects/git-hub-quarantine.* 2>/dev/null)" ]]'
+pc k93 > /dev/null; git -C "$W" push -q "$UPD" feature/k9; touch "$SP/mv-fail"; mrun; rc=$?
+assert 'MR14. an index that cannot move: its pack goes back out, the run fails, the branch stays' \
+  '(( rc != 0 )) && [[ -z "$(idxless)" && "$(mtip feature/k9)" == "$k92" && -z "$(ls -d "$M"/objects/git-hub-quarantine.* 2>/dev/null)" ]]'
+rm -f "$SP/mv-kill" "$SP/mv-fail"
 
 HH="${PS_SAVE[0]}" ROOT="${PS_SAVE[1]}" GH="${PS_SAVE[2]}" GIT_HOME="${PS_SAVE[3]}" CONF="${PS_SAVE[4]}"
 export HH ROOT GH GIT_HOME CONF
