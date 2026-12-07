@@ -98,6 +98,11 @@ class H(BaseHTTPRequestHandler):
                                          'errors': [{'message': 'title ' + body['title'] + ' rejected'}]})
             return self.answer(201, {'number': 9, 'html_url': url + '/issues/9', 'state': 'open'})
         g = re.fullmatch(re.escape(REPO) + r'/issues/(\d+)', p)
+        if g and m == 'GET':   # GitHub's issue view of a pull request carries pull_request
+            d = {'number': int(g.group(1))}
+            if g.group(1) in st['pulls']:
+                d['pull_request'] = {'url': url + '/pull/' + g.group(1)}
+            return self.answer(200, d)
         if g and m == 'PATCH':
             return self.answer(200, {'number': int(g.group(1)), 'html_url': url + '/issues/' + g.group(1),
                                      'state': body.get('state', 'open')})

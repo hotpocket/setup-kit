@@ -41,6 +41,7 @@ OPS = {
     'pr-open': {'head': 'branch', 'base': 'branch', 'title?': 'title', 'body?': 'body', 'draft': 'bool'},
     'pr-edit': {'number': 'int', 'title?': 'title', 'body?': 'body', 'base?': 'branch', 'state?': 'open-closed'},
     'pr-ready': {'number': 'int'},
+    'pr-text': {'number': 'int'},
     'pr-merge': {'number': 'int', 'sha': 'sha', 'method': 'method', 'title?': 'title', 'message?': 'body'},
     'comment': {'number': 'int', 'body': 'body'},
     'pr-review-comment': {'number': 'int', 'body': 'body'},
@@ -301,7 +302,7 @@ def reviewed_text(sha, a):
         return None
     except (OSError, UnicodeDecodeError, ValueError):
         refuse(f'the PR text kept for {sha[:9]} is unreadable')
-    if not isinstance(t, dict) or set(t) != {'title', 'body'}:
+    if not isinstance(t, dict) or set(t) - {'ok'} != {'title', 'body'}:
         refuse(f'the PR text kept for {sha[:9]} is not {{title, body}}')
     return t
 
@@ -365,11 +366,44 @@ def op_pr_edit(p, a, api):
     if 'base' in body:
         base_ok(body['base'], a)
     n = p['number']
-    if ('title' in body or 'body' in body) and a.texts:
-        head = pull(api, n)['head'].get('sha', '')
-        if SHA.fullmatch(str(head)) and reviewed_text(head, a) is not None:
-            refuse(f'#{n} carries the PR text its scan read: change it with a new send, not pr-edit')
+    pr_text_guard(p, a, api, n)
     return f'#{n}', None, lambda: pick(api.repo_json('PATCH', f'/pulls/{n}', body), 'number', 'html_url', 'state')
+
+
+def pr_text_guard(p, a, api, n):
+    """pr-open, pr-edit and issue-edit write a pull request's title or body: on a pull request whose head carries
+    scanned text, only pr-open and pr-text post it, and only that text (Fable, 5f54943 review)."""
+    if ('title' not in p and 'body' not in p) or not a.texts:
+        return
+    issue = api.repo_json('GET', f'/issues/{n}')
+    if not isinstance(issue, dict):
+        refuse(f'cannot tell whether #{n} is a pull request')
+    if 'pull_request' not in issue:
+        return   # a plain issue
+    head = pull(api, n)['head'].get('sha', '')
+    if not SHA.fullmatch(str(head)) or reviewed_text(head, a) is not None:
+        refuse(f'#{n} carries the PR text its scan read: post a newly scanned text with a new send, then pr-text')
+
+
+def op_pr_text(p, a, api):
+    """Post the PR text kept for the open pull request's reviewed head (text.d/<head sha>), never payload text."""
+    n = p['number']
+    pr = pull(api, n)
+    head = pr['head']
+    repo, sha, ref = head.get('repo'), str(head.get('sha', '')), head.get('ref')
+    if not isinstance(repo, dict) or str(repo.get('full_name', '')).lower() != a.repo.lower():
+        refuse(f'#{n} comes from a fork or another repo, not {a.repo}')
+    if pr.get('state') != 'open':
+        refuse(f'#{n} is not open')
+    if not SHA.fullmatch(sha) or reviewed(sha, a) != ref:
+        refuse(f'#{n} head is not a reviewed pass of its branch')
+    text = reviewed_text(sha, a)
+    if text is None:
+        refuse(f'no PR text was kept for {sha[:9]}')
+    check('title', 'title', text.get('title'), a)
+    check('body', 'body', text.get('body'), a)
+    body = {'title': text['title'], 'body': text['body']}
+    return f'#{n}', sha, lambda: pick(api.repo_json('PATCH', f'/pulls/{n}', body), 'number', 'html_url', 'state')
 
 
 READY = ('mutation($id: ID!) { markPullRequestReadyForReview(input: {pullRequestId: $id}) '
@@ -437,6 +471,7 @@ def op_issue_edit(p, a, api):
     if not body:
         refuse('issue-edit changes nothing')
     n = p['number']
+    pr_text_guard(p, a, api, n)   # /issues/{n} also edits a pull request's title and body
     return f'#{n}', None, lambda: pick(api.repo_json('PATCH', f'/issues/{n}', body), 'number', 'html_url', 'state')
 
 
@@ -539,7 +574,7 @@ def op_get(p, a, api):
 
 
 HANDLERS = {
-    'pr-open': op_pr_open, 'pr-edit': op_pr_edit, 'pr-ready': op_pr_ready, 'pr-merge': op_pr_merge,
+    'pr-open': op_pr_open, 'pr-edit': op_pr_edit, 'pr-ready': op_pr_ready, 'pr-text': op_pr_text, 'pr-merge': op_pr_merge,
     'comment': op_comment, 'pr-review-comment': op_pr_review_comment, 'issue-open': op_issue_open,
     'issue-edit': op_issue_edit, 'status': op_status, 'project-add': op_project_add,
     'project-set': op_project_set, 'workflow-run': op_workflow_run, 'run-rerun': op_run_rerun, 'get': op_get,
@@ -563,15 +598,17 @@ def main():
                 t = json.loads(raw.decode('utf-8'), object_pairs_hook=no_duplicates)
             except (UnicodeDecodeError, ValueError):
                 refuse('PR text is not a JSON object {"title", "body"}')
-            if not isinstance(t, dict) or set(t) != {'title', 'body'}:
-                refuse('PR text is a JSON object with exactly title and body')
+            if not isinstance(t, dict) or set(t) - {'ok'} != {'title', 'body'}:
+                refuse('PR text is a JSON object with title and body, and optionally ok')
             check('title', 'title', t['title'], a)
             check('body', 'body', t['body'], a)
+            if 'ok' in t:   # where Brandon's yes is: the scan reads exactly that message
+                check('ok', 'ok', t['ok'], a)
             if len((t['title'] + t['body']).encode()) + 2 * (t['body'].count('\n') + 3) > 98304:
                 refuse('PR text is over 96 KB once quoted for the scan')
         except Refused as e:
             die('refused: ' + str(e), 2)
-        print(json.dumps({'title': t['title'], 'body': t['body']}))
+        print(json.dumps({k: t[k] for k in ('title', 'body', 'ok') if k in t}))
         return
     token = os.environ.pop('GH_COURIER_TOKEN', '')
     if not re.fullmatch(r'[A-Za-z0-9_]{20,255}', token):

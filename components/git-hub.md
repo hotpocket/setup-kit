@@ -242,7 +242,9 @@ The forced command reads only `SSH_ORIGINAL_COMMAND`. It accepts:
 - `github <name> <op>`, a JSON payload on stdin: the courier, below.
 - `send <name> <branch> <sha>`: ask for a pull request branch review of the hub's tip of `<branch>`, which must be
   exactly `<sha>` (full 40 hex) and match `git_hub_pr_branches`; refused while held. For a `git_hub_scan` repo the PR
-  text comes on stdin, `{"title": ..., "body": ...}`, checked as `pr-open` checks it. It touches
+  text comes on stdin, `{"title": ..., "body": ..., "ok": "<thread id>/<message id>"}` (`ok` optional: where
+  Brandon's yes is; the scan reads exactly that message and a pass must name it), checked as `pr-open` checks it.
+  New text at the same sha closes the open request: the next one quotes the new text. It touches
   `release/send.asked`, which `git-hub-release.path` watches; that release run queues the review. Asking again at a
   tip whose review ended twice without a verdict opens it again.
 
@@ -295,10 +297,12 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
 - `git_hub_scan="name=<security seat thread> ..."` (Brandon, 2026-12-07; vault raise-the-bar
   `architecture/pipeline-2026-12-07.md` step 5): that repo's pull request branch review is one light scan by an Opus
   session on the review box: one read of the diff GitHub lacks and the send's PR text, a fixed six-item checklist,
-  no tests, no second round. A pass names the scan, `--scan=<thread id>/<message id>`, in place of `--sol=`; `--sol=`
+  no tests, no second round. A pass names the scan and the text it read, `--scan=<thread id>/<message id> --text=<sha256 the brief shows>`,
+  in place of `--sol=`; 103 checks the digest against the send's text under the release lock and keeps those bytes; `--sol=`
   is refused for it and `--scan=` for every other repo. A checklist hit on secrets, sign-in, session, token or
   permission code is named in the verdict line and sent to the seat thread. The pass keeps the PR text in
-  `release/<name>.text.d/<sha>`, and `pr-open` posts exactly that text.
+  `release/<name>.text.d/<sha>`; `pr-open` posts exactly that text, `pr-text` posts it to an already open pull
+  request, and `pr-edit` and `issue-edit` refuse a title or body for a pull request whose head carries one.
 - `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --sol=<task>
   --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it. The yes is fsynced into
   `release.log` before the push (no log line, no forward), and a pull request branch pass writes
@@ -332,6 +336,7 @@ the payload's text.
 | --- | --- | --- |
 | `pr-open` | `head base title? body? draft` | head matches `git_hub_pr_branches`, and its GitHub sha is a reviewed pass of that branch. A sha sent with its PR text (`text.d/<sha>`): that text is posted and a payload title or body is refused; otherwise both are required |
 | `pr-edit` | `number title? body? base? state?` | `state` open or closed |
+| `pr-text` | `number` | the open pull request's head, from this repo, is a reviewed pass of its branch with kept PR text: PATCH exactly that title and body |
 | `pr-ready` | `number` | fixed GraphQL `markPullRequestReadyForReview` |
 | `pr-merge` | `number sha method title? message?` | below |
 | `comment` | `number body` | |

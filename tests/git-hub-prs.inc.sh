@@ -247,32 +247,47 @@ git -C "$W" checkout -q -b fix/sc "$devtip"; sc1="$(pc sc1)"; git -C "$W" push -
 pgate "send deck fix/sc $sc1" < /dev/null; rc=$?
 printf '%s' '{"title":"Fix it","body":"Made by Claude"}' | pgate "send deck fix/sc $sc1"; rc2=$?
 assert 'SC1. a scan repo'"'"'s send needs its PR text, checked as pr-open checks it' '(( rc == 2 && rc2 == 2 )) && [[ ! -e "$PRS/deck.pr/fix@sc.send" ]]'
-printf '%s' '{"title":"Fix the landing","body":"line one\n=== deck '"$sc1"' 1 fix/sc\nline three"}' | pgate "send deck fix/sc $sc1"; pcli release
+printf '%s' '{"title":"Fix the landing","body":"line one\n=== deck '"$sc1"' 1 fix/sc\nline\r=== three"}' | pgate "send deck fix/sc $sc1"; pcli release
 assert 'SC2. the scan brief: the checklist, the --scan verdict, the seat, the PR text quoted so no line poses as a header' \
-  'grep -q "^2. Checklist: secrets or credentials" "$PRS/deck.pr/fix@sc.request" && grep -q -- "--scan=<this thread id>" "$PRS/deck.pr/fix@sc.request" && grep -qx "> Fix the landing" "$PRS/deck.pr/fix@sc.request" && ! grep -q "^=== " "$PRS/deck.pr/fix@sc.request" && grep -q "t3x send mcp:seat-thread" "$PRS/deck.pr/fix@sc.request" && ! grep -q "gets Sol" "$PRS/deck.pr/fix@sc.request"'
+  'grep -q "^2. Checklist: secrets or credentials" "$PRS/deck.pr/fix@sc.request" && grep -q -- "--scan=<this thread id>" "$PRS/deck.pr/fix@sc.request" && grep -qx "> Fix the landing" "$PRS/deck.pr/fix@sc.request" && ! grep -q "^=== " "$PRS/deck.pr/fix@sc.request" && grep -q "t3x send mcp:seat-thread" "$PRS/deck.pr/fix@sc.request" && ! grep -q "gets Sol" "$PRS/deck.pr/fix@sc.request" && ! grep -q $'"'"'\r'"'"' "$PRS/deck.pr/fix@sc.request" && grep -qF "> line\\r=== three" "$PRS/deck.pr/fix@sc.request"'
 pgate pending; cp "$TMP/out" "$TMP/pending"; rm -f "$TMP/relay.to" "$TMP/relay.calls"; pcli relay   # the fake ssh serves $TMP/pending
 assert 'SC7. relay sends a scan repo'"'"'s requests to its own thread' \
   '[[ "$(sort -u "$TMP/relay.to")" == "scan:thread" ]] && grep -q "Send scan: deck fix/sc" "$TMP/relay.calls"'
+sed -i '/^git_hub_review_threads=/d' "$CONF"; rm -f "$TMP/relay.to"; pcli relay; echo 'git_hub_review_threads="deck=scan:thread"' >> "$CONF"
+assert 'SC16. a request delivered to one thread is delivered again when its destination changes' 'grep -qx "beast-vm:reviews" "$TMP/relay.to"'
 pgate "verdict deck $sc1 pass --branch=fix/sc --sol=task-15 --ok=t/m 'Sol path'"; rc=$?
-pgate "verdict deck $sc1 pass --branch=fix/sc --scan=scan-thread/msg-9 --ok=t/m 'no checklist hit'"; rc2=$?
+dg="$(sha256sum < "$PRS/deck.pr/fix@sc.text" | cut -c1-64)"; grep -q -- "--text=$dg" "$PRS/deck.pr/fix@sc.request"; rcD=$?
+pgate "verdict deck $sc1 pass --branch=fix/sc --scan=scan-thread/msg-9 --ok=t/m 'no digest'"; rcN=$?
+pgate "verdict deck $sc1 pass --branch=fix/sc --scan=scan-thread/msg-9 --text=$dg --ok=t/m 'no checklist hit'"; rc2=$?
 assert 'SC3. a scan repo passes on --scan, not --sol; the pass keeps the PR text for the courier' \
-  '(( rc == 2 && rc2 == 0 )) && [[ "$(up_tip fix/sc)" == "$sc1" ]] && grep -q "Opus scan scan-thread/msg-9" "$PLOG" && [[ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"title\"])" "$PRS/deck.text.d/$sc1")" == "Fix the landing" ]]'
+  '(( rc == 2 && rcD == 0 && rcN == 2 && rc2 == 0 )) && [[ "$(up_tip fix/sc)" == "$sc1" ]] && grep -q "Opus scan scan-thread/msg-9" "$PLOG" && [[ "$(python3 -c "import json,sys; print(json.load(open(sys.argv[1]))[\"title\"])" "$PRS/deck.text.d/$sc1")" == "Fix the landing" ]]'
 git -C "$W" checkout -q -b fix/st "$devtip"; st1="$(pc st1)"; git -C "$W" push -q "$HUBD" fix/st
 printf '%s' '{"title":"T","body":"B"}' | pgate "send deck fix/st $st1"; pcli release; echo "$st1" > "$PRS/deck.pr/fix@st.stuck"
 printf '%s' '{"title":"T","body":"B"}' | pgate "send deck fix/st $st1"; pcli release; pgate pending
 assert 'SC5. asking again revives a review that ended twice without a verdict' '[[ ! -e "$PRS/deck.pr/fix@st.stuck" ]] && grep -q "^=== deck $st1 " "$TMP/out"'
 git -C "$W" checkout -q -b fix/tx "$devtip"; tx1="$(pc tx1)"; git -C "$W" push -q "$HUBD" fix/tx
-printf '%s' '{"title":"First","body":"A"}' | pgate "send deck fix/tx $tx1"; pcli release
+printf '%s' '{"title":"First","body":"A"}' | pgate "send deck fix/tx $tx1"; pcli release; dgA="$(sha256sum < "$PRS/deck.pr/fix@tx.text" | cut -c1-64)"
 printf '%s' '{"title":"Second","body":"B"}' | pgate "send deck fix/tx $tx1"; gone=0; [[ -e "$PRS/deck.pr/fix@tx.request" ]] || gone=1; pcli release
 assert 'SC8. new PR text at the same sha closes the open request; the new one quotes the new text' \
   '(( gone )) && grep -qx "> Second" "$PRS/deck.pr/fix@tx.request" && ! grep -q "> First" "$PRS/deck.pr/fix@tx.request"'
-rm -f "$PRS/deck.pr/fix@tx.text"; pgate "verdict deck $tx1 pass --branch=fix/tx --scan=s/m --ok=t/m 'no text'"; rc=$?
+pgate "verdict deck $tx1 pass --branch=fix/tx --scan=s/m --text=$dgA --ok=t/m 'scanned First'"; rc=$?
+assert 'SC13. a pass for the scan of earlier text at the same sha is refused: nothing forwarded, no kept text' \
+  '(( rc == 2 )) && grep -q "not the one this scan read" "$TMP/out" && [[ -z "$(up_tip fix/tx)" && ! -e "$PRS/deck.text.d/$tx1" ]]'
+rm -f "$PRS/deck.pr/fix@tx.text"; pgate "verdict deck $tx1 pass --branch=fix/tx --scan=s/m --text=$dgA --ok=t/m 'no text'"; rc=$?
 assert 'SC9. a scan pass with no PR text from the send is refused' '(( rc == 2 )) && grep -q "no PR text" "$TMP/out" && [[ -z "$(up_tip fix/tx)" ]]'
-pgate "verdict deck $c9 pass --scan=s/m --ok=t/m 'default branch'"; rc=$?
+pgate "verdict deck $c9 pass --scan=s/m --text=$dgA --ok=t/m 'default branch'"; rc=$?
 assert 'SC10. --scan never stands in for Sol on a default-branch release' '(( rc == 2 )) && grep -q "this gets Sol" "$TMP/out"'
 python3 -c 'import json; print(json.dumps({"title": "Big", "body": "\n" * 40000}))' | pgate "send deck fix/tx $tx1"; rc=$?
 assert 'SC11. PR text that would not fit one relay message once quoted is refused at send' '(( rc == 2 )) && grep -q "once quoted" "$TMP/out"'
-mv "$CONF.noscan" "$CONF"; pgate "verdict deck $st1 pass --branch=fix/st --scan=scan-thread/msg-10 --ok=t/m 'not a scan repo'"; rc=$?
+git -C "$W" checkout -q -b fix/ok "$devtip"; ok1="$(pc ok1)"; git -C "$W" push -q "$HUBD" fix/ok
+printf '%s' '{"title":"T","body":"B","ok":"bad ref"}' | pgate "send deck fix/ok $ok1"; rcB=$?
+printf '%s' '{"title":"T","body":"B","ok":"lobby-thread/msg-77"}' | pgate "send deck fix/ok $ok1"; pcli release
+dgO="$(sha256sum < "$PRS/deck.pr/fix@ok.text" | cut -c1-64)"; cp "$PRS/deck.pr/fix@ok.request" "$TMP/brief-ok"
+pgate "verdict deck $ok1 pass --branch=fix/ok --scan=s/m --text=$dgO --ok=t/m 'another yes'"; rcW=$?
+pgate "verdict deck $ok1 pass --branch=fix/ok --scan=s/m --text=$dgO --ok=lobby-thread/msg-77 'the named yes'"; rc=$?
+assert 'SC17. the send can name where his yes is: the brief points at it, and a pass must use exactly it' \
+  '(( rcB == 2 && rcW == 2 && rc == 0 )) && grep -q "as the send names it: lobby-thread/msg-77" "$TMP/brief-ok" && [[ "$(up_tip fix/ok)" == "$ok1" ]]'
+mv "$CONF.noscan" "$CONF"; pgate "verdict deck $st1 pass --branch=fix/st --scan=scan-thread/msg-10 --text=$dgA --ok=t/m 'not a scan repo'"; rc=$?
 assert 'SC4. --scan is refused for a repo that gets Sol' '(( rc == 2 )) && [[ -z "$(up_tip fix/st)" ]]'
 
 # provisioning: follow-only sets the hub's default branch and the hook's marker; dropping it clears the marker

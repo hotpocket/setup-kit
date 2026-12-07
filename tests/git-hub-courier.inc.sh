@@ -99,6 +99,13 @@ assert 'SC6. a sha sent with its PR text: pr-open posts that text verbatim and r
   '(( rcT == 2 && CRC == 0 )) && creq "r[-1][\"method\"] == \"POST\" and r[-1][\"body\"][\"title\"] == \"Sent title\" and r[-1][\"body\"][\"body\"] == \"Sent body\""'
 cg pr-edit '{"number":7,"title":"Swapped after the scan","ok":"'$OK'"}'
 assert 'SC12. pr-edit cannot replace the scanned title or body of a pull request' '(( CRC == 2 )) && refused "new send"'
+cg issue-edit '{"number":7,"body":"Swapped through the issue endpoint","ok":"'$OK'"}'; rcI=$CRC
+cg issue-edit '{"number":9,"title":"A plain issue","ok":"'$OK'"}'
+assert 'SC14. issue-edit cannot replace a scanned pull request'"'"'s text either; a plain issue still edits' \
+  '(( rcI == 2 && CRC == 0 )) && creq "r[-1][\"method\"] == \"PATCH\" and r[-1][\"path\"] == \"$R/issues/9\""'
+cg pr-text '{"number":7,"ok":"'$OK'"}'
+assert 'SC15. pr-text posts exactly the kept text to the open pull request at its reviewed head' \
+  '(( CRC == 0 )) && creq "r[-1][\"method\"] == \"PATCH\" and r[-1][\"path\"] == \"$R/pulls/7\" and r[-1][\"body\"] == {\"title\": \"Sent title\", \"body\": \"Sent body\"}" && logged "pr-text #7 sha=$CX ok=$OK"'
 rm -f "$CTD/$CX"
 cg pr-edit '{"number":7,"title":"Better title","state":"closed","ok":"'$OK'"}'
 assert 'CO02. pr-edit: PATCH pulls/7 with only the given fields (a title or body edit reads the pull request first)' \
