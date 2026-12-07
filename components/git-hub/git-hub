@@ -875,6 +875,7 @@ release_prs() {  # release_prs <name>; under the release lock
     # Only a tip someone asked to send (gate `send`) is reviewed, and an open review of this tip stays open; any
     # other hub branch is a backup (Brandon, 2026-12-07). A newer push closes the review until it is sent again.
     if [[ "$(cat "$p.send" 2>/dev/null)" != "$h" ]]; then
+      rm -f "$p.send" "$p.text"   # an ask for another tip is spent: the branch moved on
       lsha=""; read -r lsha _ 2>/dev/null < "$p.lease"
       [[ "$lsha" == "$h" ]] || { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
     fi
@@ -946,6 +947,7 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   globs="$(pr_globs "$name")"
   [[ -n "$globs" && "$b" =~ $PR_NAME_RE ]] && pr_match "$b" "$globs" \
     || { echo "git-hub send: $name $b is not a pull request branch (git_hub_pr_branches)" >&2; return 2; }
+  [[ "$b" != "$(head_of hg "$(bare "$name")")" ]] || { echo "git-hub send: $b is $name's default branch, never a pull request branch" >&2; return 2; }
   if [[ -n "$(scan_seat "$name")" ]]; then   # the PR text, {"title","body"} on stdin: the scan reads it, the courier posts it
     text="$(head -c 262145 | python3 -I "$KIT/components/git-hub/github-courier" text pr-open \
       --deny "$(conf_get git_hub_text_deny '')")" || return 2
@@ -955,7 +957,10 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }   # under the lock
   [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] \
     || { echo "git-hub send: the hub's $b is not $sha -- push it to the hub first" >&2; return 2; }
-  if [[ -n "$text" ]]; then atomic "$p.text" "$text" || return 1; fi
+  if [[ -n "$text" && "$(cat "$p.text" 2>/dev/null)" != "$text" ]]; then
+    rm -f "$p.request" "$p.lease" "$p.stuck"   # the open request shows the old text: a new scan reads the new one
+    atomic "$p.text" "$text" || return 1
+  fi
   # asking again revives a review that ended twice without a verdict
   [[ "$(cat "$p.stuck" 2>/dev/null)" == "$sha" ]] && rm -f "$p.stuck" "$p.lease" "$p.request"
   atomic "$p.send" "$sha" || return 1
@@ -983,6 +988,8 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
   [[ "$(tip_of "$d" "$b")" == "$sha" ]] \
     || { echo "git-hub: ${sha:0:9} is no longer the tip of the hub's $b: its newer push gets its own review" >&2; return 2; }
   if [[ "$v" == pass ]]; then
+    [[ -z "$(scan_seat "$name")" || -s "$p.text" ]] \
+      || { echo "git-hub: $b at ${sha:0:9} has no PR text from its send: send it again with the text, and the new scan request is the one to pass" >&2; return 2; }
     [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] \
       || { echo "git-hub: ${sha:0:9} was rejected; push a new commit to $b for a new review" >&2; return 2; }
     # Brandon's yes is on disk before the push (Fable, 2026-12-05): no log line, no forward
@@ -1007,7 +1014,8 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
     rlog "$name $b ${sha:0:9}: rejected -- $line"
     for r in "$RSTATE/$name.pr"/*.lease; do   # the same commit open on another branch is rejected with it
       [[ -f "$r" ]] && read -r lsha _ < "$r" && [[ "$lsha" == "$sha" ]] || continue
-      rm -f "$r" "${r%.lease}.request" "${r%.lease}.stuck" "${r%.lease}.send" "${r%.lease}.text"
+      rm -f "$r" "${r%.lease}.request" "${r%.lease}.stuck"
+      [[ "$(cat "${r%.lease}.send" 2>/dev/null)" != "$sha" ]] || rm -f "${r%.lease}.send" "${r%.lease}.text"
       rlog "$name ${r##*/} ${sha:0:9}: review closed -- the same commit was rejected on $b"
     done
   fi
@@ -1030,10 +1038,10 @@ cmd_verdict() {
   # chatterbook pass went out Opus-only, 2026-10-12). A pass names its Sol task,
   # or says Sol was at its limit -- and the log says so out loud.
   # git_hub_scan repos: one Opus scan, named --scan=<thread>/<message>, in place of Sol (Brandon, 2026-12-07)
-  if [[ "$v" == pass && -n "$(scan_seat "$name")" ]]; then
+  if [[ "$v" == pass && -n "$(scan_seat "$name")" && -n "$pb" ]]; then   # the scan replaces Sol only for a send
     [[ -n "$scan" && "$scan" =~ $OK_RE ]] || { echo "git-hub: $name passes on the send scan: pass --branch=<branch> --scan=<thread id>/<message id> --ok=... <line>" >&2; return 2; }
     sol="scan"
-  elif [[ -n "$scan" ]]; then echo "git-hub: --scan is only for git_hub_scan repos; $name gets Sol" >&2; return 2
+  elif [[ -n "$scan" ]]; then echo "git-hub: --scan is only for a git_hub_scan repo's pull request branch; this gets Sol" >&2; return 2
   fi
   if [[ "$v" == pass && ! "$sol" =~ ^(limit|[A-Za-z0-9][A-Za-z0-9:%._-]*)$ ]]; then
     echo "git-hub: pass needs --sol=<Sol task id> (Sol reviewed it) or --sol=limit (Sol at its usage limit) -- every release gets Sol" >&2; return 2

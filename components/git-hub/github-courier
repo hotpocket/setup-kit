@@ -365,6 +365,10 @@ def op_pr_edit(p, a, api):
     if 'base' in body:
         base_ok(body['base'], a)
     n = p['number']
+    if ('title' in body or 'body' in body) and a.texts:
+        head = pull(api, n)['head'].get('sha', '')
+        if SHA.fullmatch(str(head)) and reviewed_text(head, a) is not None:
+            refuse(f'#{n} carries the PR text its scan read: change it with a new send, not pr-edit')
     return f'#{n}', None, lambda: pick(api.repo_json('PATCH', f'/pulls/{n}', body), 'number', 'html_url', 'state')
 
 
@@ -563,6 +567,8 @@ def main():
                 refuse('PR text is a JSON object with exactly title and body')
             check('title', 'title', t['title'], a)
             check('body', 'body', t['body'], a)
+            if len((t['title'] + t['body']).encode()) + 2 * (t['body'].count('\n') + 3) > 98304:
+                refuse('PR text is over 96 KB once quoted for the scan')
         except Refused as e:
             die('refused: ' + str(e), 2)
         print(json.dumps({'title': t['title'], 'body': t['body']}))

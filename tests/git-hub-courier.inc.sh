@@ -97,10 +97,12 @@ cg pr-open '{"head":"feature/x","base":"develop","title":"Other title","body":"O
 cg pr-open '{"head":"feature/x","base":"develop","draft":false,"ok":"'$OK'"}'
 assert 'SC6. a sha sent with its PR text: pr-open posts that text verbatim and refuses other text' \
   '(( rcT == 2 && CRC == 0 )) && creq "r[-1][\"method\"] == \"POST\" and r[-1][\"body\"][\"title\"] == \"Sent title\" and r[-1][\"body\"][\"body\"] == \"Sent body\""'
+cg pr-edit '{"number":7,"title":"Swapped after the scan","ok":"'$OK'"}'
+assert 'SC12. pr-edit cannot replace the scanned title or body of a pull request' '(( CRC == 2 )) && refused "new send"'
 rm -f "$CTD/$CX"
 cg pr-edit '{"number":7,"title":"Better title","state":"closed","ok":"'$OK'"}'
-assert 'CO02. pr-edit: PATCH pulls/7 with only the given fields' \
-  '(( CRC == 0 )) && cout "o[\"state\"] == \"closed\"" && creq "len(r) == 1 and r[0][\"method\"] == \"PATCH\" and r[0][\"path\"] == \"$R/pulls/7\" and r[0][\"body\"] == {\"title\": \"Better title\", \"state\": \"closed\"}" && logged "pr-edit #7 sha=- ok=$OK"'
+assert 'CO02. pr-edit: PATCH pulls/7 with only the given fields (a title or body edit reads the pull request first)' \
+  '(( CRC == 0 )) && cout "o[\"state\"] == \"closed\"" && creq "[x[\"method\"] for x in r if x[\"method\"] != \"GET\"] == [\"PATCH\"] and r[-1][\"path\"] == \"$R/pulls/7\" and r[-1][\"body\"] == {\"title\": \"Better title\", \"state\": \"closed\"}" && logged "pr-edit #7 sha=- ok=$OK"'
 cg pr-ready '{"number":7,"ok":"'$OK'"}'
 assert 'CO03. pr-ready: node id from GET, fixed markPullRequestReadyForReview mutation' \
   '(( CRC == 0 )) && cout "o[\"draft\"] is False" && creq "r[-1][\"path\"] == \"/graphql\" and \"markPullRequestReadyForReview\" in r[-1][\"body\"][\"query\"] and r[-1][\"body\"][\"variables\"] == {\"id\": \"PR_node7\"}"'

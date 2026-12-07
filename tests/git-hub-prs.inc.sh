@@ -234,6 +234,13 @@ assert 'PR49. pending never serves a review at a rejected commit' '! grep -q "^=
 assert 'PR48. a commit already rejected is never passed on another branch; release clears that branch'"'"'s leftover review' \
   '(( rc == 2 )) && [[ "$(up_tip fix/u)" == "$gx" && ! -e "$PRS/deck.pr/fix@u.lease" && ! -e "$PRS/deck.pr/fix@u.request" ]]'
 
+git -C "$W" checkout -q -b fix/sa "$devtip"; pc sa1 > /dev/null; git -C "$W" push -q "$HUBD" fix/sa; psend fix/sa
+pc sa2 > /dev/null; git -C "$W" push -q "$HUBD" fix/sa; pcli release
+assert 'PS8. an ask for a tip the branch has moved past is dropped' '[[ ! -e "$PRS/deck.pr/fix@sa.send" && ! -e "$PRS/deck.pr/fix@sa.request" ]]'
+cp "$CONF" "$CONF.globs"; sed -i 's|^git_hub_pr_branches=.*|git_hub_pr_branches="deck=*"|' "$CONF"
+pgate "send deck develop $(git --git-dir="$HUBD" show-ref --verify --hash refs/heads/develop)"; rc=$?; mv "$CONF.globs" "$CONF"
+assert 'PS9. send refuses the default branch, whatever the globs' '(( rc == 2 )) && grep -q "default branch" "$TMP/out"'
+
 # send scan (git_hub_scan): the PR text comes with the send, the step-5 brief, --scan in place of Sol, text kept
 cp "$CONF" "$CONF.noscan"; printf '%s\n' 'git_hub_scan="deck=mcp:seat-thread"' 'git_hub_text_deny="claude"' 'git_hub_review_threads="deck=scan:thread"' >> "$CONF"
 git -C "$W" checkout -q -b fix/sc "$devtip"; sc1="$(pc sc1)"; git -C "$W" push -q "$HUBD" fix/sc
@@ -254,6 +261,17 @@ git -C "$W" checkout -q -b fix/st "$devtip"; st1="$(pc st1)"; git -C "$W" push -
 printf '%s' '{"title":"T","body":"B"}' | pgate "send deck fix/st $st1"; pcli release; echo "$st1" > "$PRS/deck.pr/fix@st.stuck"
 printf '%s' '{"title":"T","body":"B"}' | pgate "send deck fix/st $st1"; pcli release; pgate pending
 assert 'SC5. asking again revives a review that ended twice without a verdict' '[[ ! -e "$PRS/deck.pr/fix@st.stuck" ]] && grep -q "^=== deck $st1 " "$TMP/out"'
+git -C "$W" checkout -q -b fix/tx "$devtip"; tx1="$(pc tx1)"; git -C "$W" push -q "$HUBD" fix/tx
+printf '%s' '{"title":"First","body":"A"}' | pgate "send deck fix/tx $tx1"; pcli release
+printf '%s' '{"title":"Second","body":"B"}' | pgate "send deck fix/tx $tx1"; gone=0; [[ -e "$PRS/deck.pr/fix@tx.request" ]] || gone=1; pcli release
+assert 'SC8. new PR text at the same sha closes the open request; the new one quotes the new text' \
+  '(( gone )) && grep -qx "> Second" "$PRS/deck.pr/fix@tx.request" && ! grep -q "> First" "$PRS/deck.pr/fix@tx.request"'
+rm -f "$PRS/deck.pr/fix@tx.text"; pgate "verdict deck $tx1 pass --branch=fix/tx --scan=s/m --ok=t/m 'no text'"; rc=$?
+assert 'SC9. a scan pass with no PR text from the send is refused' '(( rc == 2 )) && grep -q "no PR text" "$TMP/out" && [[ -z "$(up_tip fix/tx)" ]]'
+pgate "verdict deck $c9 pass --scan=s/m --ok=t/m 'default branch'"; rc=$?
+assert 'SC10. --scan never stands in for Sol on a default-branch release' '(( rc == 2 )) && grep -q "this gets Sol" "$TMP/out"'
+python3 -c 'import json; print(json.dumps({"title": "Big", "body": "\n" * 40000}))' | pgate "send deck fix/tx $tx1"; rc=$?
+assert 'SC11. PR text that would not fit one relay message once quoted is refused at send' '(( rc == 2 )) && grep -q "once quoted" "$TMP/out"'
 mv "$CONF.noscan" "$CONF"; pgate "verdict deck $st1 pass --branch=fix/st --scan=scan-thread/msg-10 --ok=t/m 'not a scan repo'"; rc=$?
 assert 'SC4. --scan is refused for a repo that gets Sol' '(( rc == 2 )) && [[ -z "$(up_tip fix/st)" ]]'
 
