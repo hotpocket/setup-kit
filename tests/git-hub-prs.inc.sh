@@ -31,7 +31,10 @@ pcli() { env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="
 pgate() { SSH_ORIGINAL_COMMAND="$1" pcli gate; }
 PRS="$HH/.local/state/git-hub/release"; PLOG="$HH/.local/state/git-hub/release.log"
 up_tip() { git --git-dir="$UPD" rev-parse -q --verify "refs/heads/$1"; }
-psend() { pgate "send deck $1 $(git --git-dir="$HUBD" show-ref --verify --hash "refs/heads/$1")"; }   # ask for its review
+psend() {  # ask for its review at the hub tip, then the release run the path unit would start
+  local rc; pgate "send deck $1 $(git --git-dir="$HUBD" show-ref --verify --hash "refs/heads/$1")"; rc=$?
+  cp "$TMP/out" "$TMP/send-out"; pcli release; return "$rc"
+}
 
 # follow-only: the update hook refuses pushers the default branch, nothing else
 c1="$(git -C "$W" checkout -q -b feature/a && pc c1)"
@@ -47,7 +50,10 @@ assert 'PS1. a pushed pull request branch nobody asked to send is a backup: no r
 pgate "send deck feature/a $c0"; rc=$?; pgate "send deck feature/a ${c1:0:12}"; rc2=$?
 assert 'PS2. send refuses a sha that is not the hub tip, and a short sha' \
   '(( rc == 2 && rc2 == 2 )) && [[ ! -e "$PRS/deck.pr/feature@a.request" ]]'
-psend feature/a
+pgate "send deck feature/a $c1"; rc=$?
+assert 'PS3. send records the ask and touches the release trigger; the release run queues the review' \
+  '(( rc == 0 )) && [[ "$(cat "$PRS/deck.pr/feature@a.send")" == "$c1" && "$(cat "$PRS/send.asked")" == "deck feature/a $c1" && ! -e "$PRS/deck.pr/feature@a.request" ]]'
+pcli release
 assert 'PR2. send queues a pull request branch review over what GitHub lacks; nothing forwarded' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@a.request")" == "deck feature/a $c0 $c1" && "$(cut -d" " -f3 "$PRS/deck.pr/feature@a.lease")" == gate && -z "$(up_tip feature/a)" ]] && grep -q "pull request branch review queued" "$PLOG"'
 assert 'PR3. its brief names the branch, the exact forward and Brandon'"'"'s yes' \
@@ -73,6 +79,7 @@ pgate "verdict deck $c1 pass --branch=feature/a --sol=task-1 --ok=mcp:launch:abc
 git --git-dir="$HUBD" update-ref -d "refs/tags/$c1"
 assert 'PR9. a pass with his yes forwards exactly that sha to the same branch (though a hub tag is named like it) and records proof' \
   '(( rc == 0 )) && [[ "$(up_tip feature/a)" == "$c1" && "$(cat "$PRS/deck.reviewed.d/$c1")" == "feature/a mcp:launch:abc/message:42" && ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.lease" ]]'
+assert 'PS7. a pass clears the ask' '[[ ! -e "$PRS/deck.pr/feature@a.send" ]]'
 assert 'PR10. his yes is in release.log before the forward line' \
   'y="$(grep -n "forwarding pull request branch on Brandon'"'"'s yes mcp:launch:abc/message:42" "$PLOG" | head -1 | cut -d: -f1)"; f="$(grep -n "feature/a ${c1:0:9}: forwarded" "$PLOG" | head -1 | cut -d: -f1)"; [[ -n "$y" && -n "$f" ]] && (( y < f ))'
 pcli release
@@ -88,8 +95,8 @@ assert 'PR12. a newer push, sent, supersedes the open review; base is GitHub'"'"
 pgate "verdict deck $c2 pass --branch=feature/a --sol=task-2 --ok=t/m 'late'"; rc=$?
 assert 'PR13. a verdict on the superseded sha forwards nothing' '(( rc != 0 )) && [[ "$(up_tip feature/a)" == "$c1" ]]'
 pgate "verdict deck $c3 reject --branch=feature/a 'fails the gate'"; rc=$?; pcli release
-assert 'PR14. a reject is recorded, its review closed, and not reopened for the same tip' \
-  '(( rc == 0 )) && [[ -e "$PRS/deck.rejected.d/$c3" && ! -e "$PRS/deck.pr/feature@a.request" && "$(up_tip feature/a)" == "$c1" ]]'
+assert 'PR14. a reject is recorded, its review and its ask closed, and not reopened for the same tip' \
+  '(( rc == 0 )) && [[ -e "$PRS/deck.rejected.d/$c3" && ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.send" && "$(up_tip feature/a)" == "$c1" ]]'
 
 git -C "$W" checkout -q -b feature/b "$c1"; c4="$(pc c4)"; git -C "$W" push -q "$HUBD" feature/b; psend feature/b
 assert 'PR15. a stacked branch is reviewed from the GitHub tip it extends' \
@@ -130,7 +137,7 @@ git -C "$W" push -q "$UPD" "$c10:refs/heads/develop"   # GitHub catches up: the 
 echo git_hub_hold=deck >> "$CONF"; rm -rf "$PRS/deck.pr"; pcli release; pgate pending; cp "$TMP/out" "$TMP/held-pending"
 pgate "verdict deck $c4 pass --branch=feature/b --sol=task-4 --ok=t/m 'held'"; rc=$?; psend feature/b; rc2=$?
 assert 'PR23. held: no pull request review, nothing pending, no pass, no send' \
-  '[[ ! -e "$PRS/deck.pr" ]] && ! grep -q "^=== deck" "$TMP/held-pending" && (( rc != 0 && rc2 == 1 )) && grep -q "is held" "$TMP/out" && [[ -z "$(up_tip feature/b)" ]]'
+  '[[ ! -e "$PRS/deck.pr" ]] && ! grep -q "^=== deck" "$TMP/held-pending" && (( rc != 0 && rc2 == 1 )) && grep -q "is held" "$TMP/send-out" && [[ -z "$(up_tip feature/b)" ]]'
 sed -i '/^git_hub_hold=/d' "$CONF"
 
 psend feature/b
@@ -197,8 +204,8 @@ assert 'PR39. a sha already passed for one branch is not passed again for anothe
 git -C "$W" checkout -q -b feature/u "$devtip"; u1="$(pc u1)"; git -C "$W" branch -q fix/u "$u1"; git -C "$W" push -q "$HUBD" feature/u fix/u; psend feature/u; psend fix/u
 pgate "verdict deck $u1 reject --branch=feature/u 'fails the gate'"; rc=$?; pgate pending; cp "$TMP/out" "$TMP/pend-u"
 pgate "verdict deck $u1 pass --branch=fix/u --sol=task-12 --ok=t/m 'the other branch'"; rc2=$?
-assert 'PR43. a reject closes every open review at that commit: pending shows neither branch, a pass on the other is refused' \
-  '(( rc == 0 && rc2 != 0 )) && ! grep -q "^=== deck $u1 " "$TMP/pend-u" && [[ ! -e "$PRS/deck.pr/fix@u.lease" && -z "$(up_tip fix/u)" ]]'
+assert 'PR43. a reject closes every open review and ask at that commit: pending shows neither branch, a pass on the other is refused' \
+  '(( rc == 0 && rc2 != 0 )) && ! grep -q "^=== deck $u1 " "$TMP/pend-u" && [[ ! -e "$PRS/deck.pr/fix@u.lease" && ! -e "$PRS/deck.pr/fix@u.send" && -z "$(up_tip fix/u)" ]]'
 git -C "$W" checkout -q -b feature/x "$devtip"; git -C "$W" commit -q --allow-empty -m "key AKIA$(printf 'Q%.0s' {1..16})"
 x1="$(git -C "$W" rev-parse HEAD)"; git -C "$W" push -q "$HUBD" feature/x; psend feature/x
 sed -i "1s/ $x1\$/ $devtip/" "$PRS/deck.pr/feature@x.request"   # planted: a request that names another commit than its lease

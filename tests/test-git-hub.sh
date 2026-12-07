@@ -826,7 +826,7 @@ assert "U1. check: the release units are reported missing, nothing written" \
   'grep -q "WARN.*git-hub-release" "$TMP/out" && [[ ! -e "$UD/git-hub-release.path" ]]'
 MODE=install run07
 assert "U2. install: a path unit on the receive log, a timer backstop, a service running git-hub release" \
-  'grep -q "PathChanged=$ROOT/log/receive.jsonl" "$UD/git-hub-release.path" && grep -q "OnUnitActiveSec=" "$UD/git-hub-release.timer" && grep -q "git-hub release" "$UD/git-hub-release.service"'
+  'grep -q "PathChanged=$ROOT/log/receive.jsonl" "$UD/git-hub-release.path" && grep -q "PathChanged=%h/.local/state/git-hub/release/send.asked" "$UD/git-hub-release.path" && grep -q "OnUnitActiveSec=" "$UD/git-hub-release.timer" && grep -q "git-hub release" "$UD/git-hub-release.service"'
 MODE=install run07
 assert "U3. second install: no warning for the release units" '! grep -q "WARN.*git-hub-release" "$TMP/out"'
 assert "U2b. the service PATH reaches bun (t3x is a bun script; without it every review start failed, 2026-10-11)" \

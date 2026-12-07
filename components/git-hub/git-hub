@@ -847,7 +847,7 @@ release_prs() {  # release_prs <name>; under the release lock
     # Only a tip someone asked to send (gate `send`) is reviewed, and an open review of this tip stays open; any
     # other hub branch is a backup (Brandon, 2026-12-07). A newer push closes the review until it is sent again.
     if [[ "$(cat "$p.send" 2>/dev/null)" != "$h" ]]; then
-      lsha=""; read -r lsha _ < "$p.lease" 2>/dev/null
+      lsha=""; read -r lsha _ 2>/dev/null < "$p.lease"
       [[ "$lsha" == "$h" ]] || { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
     fi
     if [[ -n "$u" ]] && ! hg "$d" merge-base --is-ancestor "$u" "$h" 2>/dev/null; then
@@ -913,18 +913,20 @@ cmd_release() {
   return "$rc"
 }
 
-send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip of a pull request branch, then queue it
+send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip of a pull request branch
   local name="$1" b="$2" sha="$3" globs
   globs="$(pr_globs "$name")"
   [[ -n "$globs" && "$b" =~ $PR_NAME_RE ]] && pr_match "$b" "$globs" \
     || { echo "git-hub send: $name $b is not a pull request branch (git_hub_pr_branches)" >&2; return 2; }
-  held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }
   release_lock || return 1
+  held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }   # under the lock
   [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] \
     || { echo "git-hub send: the hub's $b is not $sha -- push it to the hub first" >&2; return 2; }
   atomic "$RSTATE/$name.pr/${b//\//@}.send" "$sha" || return 1
   rlog "$name $b ${sha:0:9}: asked to send" || return 1
-  release_prs "$name"
+  # git-hub-release.path watches this file: the release run queues the review (the scan stays off the gate's lock time)
+  atomic "$RSTATE/send.asked" "$name $b $sha" || return 1
+  echo "git-hub send: $name $b ${sha:0:9} asked; the release run queues its review (git-hub-release.path)"
 }
 
 pr_lease_is() {  # <name> <branch> <sha>: that branch's open review is exactly this sha
@@ -958,17 +960,17 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
     fi
     push_up "$d" "$up" "$sha:refs/heads/$b" "pull request branch, after review -- $note -- $line" || return 1
     atomic "$STATE/$name/$b" "$sha" || return 1
-    rm -f "$p.lease" "$p.request" "$p.stuck"
+    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send"
     for r in "$RSTATE/$name.rejected.d"/*; do
       [[ -e "$r" ]] && hg "$d" merge-base --is-ancestor "${r##*/}" "$sha" 2>/dev/null && rm -f "$r"
     done
   else
     atomic "$RSTATE/$name.rejected.d/$sha" "$line" || return 1
-    rm -f "$p.lease" "$p.request" "$p.stuck"
+    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send"
     rlog "$name $b ${sha:0:9}: rejected -- $line"
     for r in "$RSTATE/$name.pr"/*.lease; do   # the same commit open on another branch is rejected with it
       [[ -f "$r" ]] && read -r lsha _ < "$r" && [[ "$lsha" == "$sha" ]] || continue
-      rm -f "$r" "${r%.lease}.request" "${r%.lease}.stuck"
+      rm -f "$r" "${r%.lease}.request" "${r%.lease}.stuck" "${r%.lease}.send"
       rlog "$name ${r##*/} ${sha:0:9}: review closed -- the same commit was rejected on $b"
     done
   fi

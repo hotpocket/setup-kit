@@ -557,6 +557,7 @@ ExecStart=%h/.local/bin/git-hub release"
 Description=git-hub release on every push the hub receives
 [Path]
 PathChanged=$GIT_HUB_ROOT/log/receive.jsonl
+PathChanged=%h/.local/state/git-hub/release/send.asked
 Unit=git-hub-release.service
 [Install]
 WantedBy=default.target"
