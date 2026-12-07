@@ -52,7 +52,8 @@ S
 cat > "$BIN/t3x" <<'S'
 #!/bin/bash
 [[ ! -e "$TMP/send-fail" ]] || exit 1
-[[ "$1" == send && "$2" == beast-vm:reviews ]] || exit 2
+[[ "$1" == send && ( "$2" == beast-vm:reviews || "$2" == scan:thread ) ]] || exit 2
+printf '%s\n' "$2" >> "$TMP/relay.to"
 printf '%s\n' "${@: -1}" >> "$TMP/relay.calls"
 if [[ -e "$TMP/block-send" ]]; then
   touch "$TMP/send-started"

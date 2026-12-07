@@ -38,7 +38,7 @@ GET_PATH = re.compile(r'/repos/([A-Za-z0-9._-]+/[A-Za-z0-9._-]+)(/[A-Za-z0-9._/-
 
 # field -> kind; a trailing ? marks an optional field. Every op but get also takes ok (Brandon's yes).
 OPS = {
-    'pr-open': {'head': 'branch', 'base': 'branch', 'title': 'title', 'body': 'body', 'draft': 'bool'},
+    'pr-open': {'head': 'branch', 'base': 'branch', 'title?': 'title', 'body?': 'body', 'draft': 'bool'},
     'pr-edit': {'number': 'int', 'title?': 'title', 'body?': 'body', 'base?': 'branch', 'state?': 'open-closed'},
     'pr-ready': {'number': 'int'},
     'pr-merge': {'number': 'int', 'sha': 'sha', 'method': 'method', 'title?': 'title', 'message?': 'body'},
@@ -290,6 +290,22 @@ def reviewed(sha, a):
     return words[0]
 
 
+def reviewed_text(sha, a):
+    """text.d/<sha>: the PR text sent with that sha and read by its scan, kept by the pass; None if none."""
+    if not a.texts:
+        return None
+    try:
+        with open(os.path.join(a.texts, sha), 'rb') as f:
+            t = json.loads(f.read(PAYLOAD_CAP).decode('utf-8'))
+    except FileNotFoundError:
+        return None
+    except (OSError, UnicodeDecodeError, ValueError):
+        refuse(f'the PR text kept for {sha[:9]} is unreadable')
+    if not isinstance(t, dict) or set(t) != {'title', 'body'}:
+        refuse(f'the PR text kept for {sha[:9]} is not {{title, body}}')
+    return t
+
+
 def branch_sha(api, branch):
     r = api.repo_json('GET', '/git/ref/heads/' + branch)
     o = r.get('object') if isinstance(r, dict) else None
@@ -328,6 +344,15 @@ def op_pr_open(p, a, api):
         refuse(f'{head} is not a pull request branch (git_hub_pr_branches)')
     base_ok(p['base'], a)
     sha = reviewed_branch(api, head, a)
+    text = reviewed_text(sha, a)
+    if text is not None:   # the send's PR text, as scanned: posted verbatim, never replaced
+        if 'title' in p or 'body' in p:
+            refuse(f'{head} at {sha[:9]} was sent with its PR text: pr-open posts that text, so leave out title and body')
+        check('title', 'title', text.get('title'), a)
+        check('body', 'body', text.get('body'), a)
+        p = dict(p, title=text['title'], body=text['body'])
+    elif 'title' not in p or 'body' not in p:
+        refuse('pr-open needs title and body')
     body = {'title': p['title'], 'head': head, 'base': p['base'], 'body': p['body'], 'draft': p['draft']}
     return f'head={head} base={p["base"]}', sha, \
         lambda: pick(api.repo_json('POST', '/pulls', body), 'number', 'html_url', 'state')
@@ -519,12 +544,29 @@ HANDLERS = {
 
 def main():
     ap = argparse.ArgumentParser(prog='github-courier')
-    ap.add_argument('mode', choices=('plan', 'send'))
+    ap.add_argument('mode', choices=('plan', 'send', 'text'))
     ap.add_argument('op', choices=sorted(OPS))
     for k in ('api', 'repo', 'name', 'reviewed', 'bases', 'globs', 'follow', 'workflows', 'status-prefix',
-              'project', 'deny', 'ok-re', 'logged'):
+              'project', 'deny', 'ok-re', 'logged', 'texts'):
         ap.add_argument('--' + k, default='')
     a = ap.parse_args()
+    if a.mode == 'text':   # a send request's PR text: {"title", "body"} checked as pr-open checks them; no token, no call
+        try:
+            raw = sys.stdin.buffer.read(PAYLOAD_CAP + 1)
+            if len(raw) > PAYLOAD_CAP:
+                refuse('PR text is over 256 KB')
+            try:
+                t = json.loads(raw.decode('utf-8'), object_pairs_hook=no_duplicates)
+            except (UnicodeDecodeError, ValueError):
+                refuse('PR text is not a JSON object {"title", "body"}')
+            if not isinstance(t, dict) or set(t) != {'title', 'body'}:
+                refuse('PR text is a JSON object with exactly title and body')
+            check('title', 'title', t['title'], a)
+            check('body', 'body', t['body'], a)
+        except Refused as e:
+            die('refused: ' + str(e), 2)
+        print(json.dumps({'title': t['title'], 'body': t['body']}))
+        return
     token = os.environ.pop('GH_COURIER_TOKEN', '')
     if not re.fullmatch(r'[A-Za-z0-9_]{20,255}', token):
         die('no usable sealed token', 1)

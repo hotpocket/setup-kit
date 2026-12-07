@@ -214,6 +214,7 @@ Content classification, base-defined checks and exact-sha forwarding still apply
 | `git_hub_gate` | reviewer | Hub address. Installs the isolated key, SSH alias and `git-hub` CLI, with no local bare repos. |
 | `git_hub_gate_user` | reviewer | SSH user, default `control`. |
 | `git_hub_review_thread` | reviewer | Standing T3 thread to receive requests from the relay. Nonempty installs and enables the relay service/timer and linger. |
+| `git_hub_review_threads` | reviewer | `name=server:<thread id> ...`: that repo's requests go to its own standing thread instead (coclient: its send-scan session). |
 
 Run the review box's profile install after setting its gate address. Install creates `~/.ssh/git_hub_gate`, prints its public key for the hub's reviewers file, and reconciles the SSH alias. It uses only that key, no agent, and `StrictHostKeyChecking accept-new`. When enabled, `git-hub-relay.timer` runs at boot and every two minutes. With no `git_hub_review_thread`, it reports `relay off: no git_hub_review_thread`; install then disables and stops an earlier enabled or active timer, retaining unit files, key, alias and CLI. `check` reports that timer as drift without writing files, keys, units or enablement; already disabled and inactive leftover files are allowed.
 
@@ -240,7 +241,10 @@ The forced command reads only `SSH_ORIGINAL_COMMAND`. It accepts:
 - `git-upload-pack '<name>.git'`: read-only clone/fetch of a configured repo.
 - `github <name> <op>`, a JSON payload on stdin: the courier, below.
 - `send <name> <branch> <sha>`: ask for a pull request branch review of the hub's tip of `<branch>`, which must be
-  exactly `<sha>` (full 40 hex) and match `git_hub_pr_branches`; refused while held. The review is queued at once.
+  exactly `<sha>` (full 40 hex) and match `git_hub_pr_branches`; refused while held. For a `git_hub_scan` repo the PR
+  text comes on stdin, `{"title": ..., "body": ...}`, checked as `pr-open` checks it. It touches
+  `release/send.asked`, which `git-hub-release.path` watches; that release run queues the review. Asking again at a
+  tip whose review ended twice without a verdict opens it again.
 
 Names must be configured repo basenames. Verdict SHAs are 7–40 lowercase hex
 characters. Reasons support shell-style quoting, with no evaluation; shell
@@ -288,6 +292,13 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
   the branch (`=== name sha issued branch`) and the relay keys its state by `name@branch`. A pass forwards exactly the
   reviewed sha to the same branch name, fast-forward or create; never forced, never deleted. Manual `forward` refuses.
   State: `release/<name>.pr/<branch with / as @>.{request,lease,stuck}`.
+- `git_hub_scan="name=<security seat thread> ..."` (Brandon, 2026-12-07; vault raise-the-bar
+  `architecture/pipeline-2026-12-07.md` step 5): that repo's pull request branch review is one light scan by an Opus
+  session on the review box: one read of the diff GitHub lacks and the send's PR text, a fixed six-item checklist,
+  no tests, no second round. A pass names the scan, `--scan=<thread id>/<message id>`, in place of `--sol=`; `--sol=`
+  is refused for it and `--scan=` for every other repo. A checklist hit on secrets, sign-in, session, token or
+  permission code is named in the verdict line and sent to the seat thread. The pass keeps the PR text in
+  `release/<name>.text.d/<sha>`, and `pr-open` posts exactly that text.
 - `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --sol=<task>
   --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it. The yes is fsynced into
   `release.log` before the push (no log line, no forward), and a pull request branch pass writes
@@ -319,7 +330,7 @@ the payload's text.
 
 | Op | Payload (`?` optional) | Rule |
 | --- | --- | --- |
-| `pr-open` | `head base title body draft` | head matches `git_hub_pr_branches`, and its GitHub sha is a reviewed pass of that branch |
+| `pr-open` | `head base title? body? draft` | head matches `git_hub_pr_branches`, and its GitHub sha is a reviewed pass of that branch. A sha sent with its PR text (`text.d/<sha>`): that text is posted and a payload title or body is refused; otherwise both are required |
 | `pr-edit` | `number title? body? base? state?` | `state` open or closed |
 | `pr-ready` | `number` | fixed GraphQL `markPullRequestReadyForReview` |
 | `pr-merge` | `number sha method title? message?` | below |

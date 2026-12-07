@@ -92,6 +92,12 @@ assert 'CO01. pr-open: reviewed head, allowed base -> POST pulls, logged first w
   '(( CRC == 0 )) && cout "o == {\"number\": 7, \"html_url\": \"https://github.example/acme/coclient/pull/7\", \"state\": \"open\"}" \
    && creq "r[-1][\"method\"] == \"POST\" and r[-1][\"path\"] == \"$R/pulls\" and r[-1][\"body\"] == {\"title\": \"Add the parser\", \"head\": \"feature/x\", \"base\": \"develop\", \"body\": \"Body text here\", \"draft\": True}" \
    && logged "pr-open head=feature/x base=develop sha=$CX ok=$OK" && ! grep -q "Add the parser\|Body text" "$CLOG"'
+CTD="$CSTATE/release/coclient.text.d"; mkdir -p "$CTD"; printf '%s' '{"title":"Sent title","body":"Sent body"}' > "$CTD/$CX"
+cg pr-open '{"head":"feature/x","base":"develop","title":"Other title","body":"Other body","draft":false,"ok":"'$OK'"}'; rcT=$CRC
+cg pr-open '{"head":"feature/x","base":"develop","draft":false,"ok":"'$OK'"}'
+assert 'SC6. a sha sent with its PR text: pr-open posts that text verbatim and refuses other text' \
+  '(( rcT == 2 && CRC == 0 )) && creq "r[-1][\"method\"] == \"POST\" and r[-1][\"body\"][\"title\"] == \"Sent title\" and r[-1][\"body\"][\"body\"] == \"Sent body\""'
+rm -f "$CTD/$CX"
 cg pr-edit '{"number":7,"title":"Better title","state":"closed","ok":"'$OK'"}'
 assert 'CO02. pr-edit: PATCH pulls/7 with only the given fields' \
   '(( CRC == 0 )) && cout "o[\"state\"] == \"closed\"" && creq "len(r) == 1 and r[0][\"method\"] == \"PATCH\" and r[0][\"path\"] == \"$R/pulls/7\" and r[0][\"body\"] == {\"title\": \"Better title\", \"state\": \"closed\"}" && logged "pr-edit #7 sha=- ok=$OK"'
