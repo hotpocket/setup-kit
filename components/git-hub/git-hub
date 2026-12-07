@@ -15,6 +15,8 @@
 #                                   back-propagate, delete branches in main
 #   git-hub verdict <name> <sha> pass|reject <line>
 #                                   a review's outcome: pass forwards that sha
+#   (gate) send <name> <branch> <sha>
+#                                   ask for a pull request branch review of that hub tip
 #
 # Reads the hub through group membership; forwarded state is yours, kept in
 # ~/.local/state/git-hub/, so nothing here writes into the hub's repos.
@@ -840,8 +842,14 @@ release_prs() {  # release_prs <name>; under the release lock
     [[ "$b" =~ $PR_NAME_RE ]] || { echo "$name $b: branch name outside [A-Za-z0-9._/-] -- not forwarded"; continue; }
     (( ${#b} <= 200 )) || { echo "$name ${b:0:60}...: branch name over 200 characters -- not forwarded"; continue; }
     key="${b//\//@}"; live[$key]=1; p="$RSTATE/$name.pr/$key"; u="${gh[$b]:-}"
-    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
-    if [[ "$u" == "$h" ]]; then rm -f "$p.request" "$p.lease" "$p.stuck"; continue; fi
+    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && { rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send"; continue; }
+    if [[ "$u" == "$h" ]]; then rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send"; continue; fi
+    # Only a tip someone asked to send (gate `send`) is reviewed, and an open review of this tip stays open; any
+    # other hub branch is a backup (Brandon, 2026-12-07). A newer push closes the review until it is sent again.
+    if [[ "$(cat "$p.send" 2>/dev/null)" != "$h" ]]; then
+      lsha=""; read -r lsha _ < "$p.lease" 2>/dev/null
+      [[ "$lsha" == "$h" ]] || { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
+    fi
     if [[ -n "$u" ]] && ! hg "$d" merge-base --is-ancestor "$u" "$h" 2>/dev/null; then
       hg "$d" merge-base --is-ancestor "$h" "$u" 2>/dev/null && continue   # GitHub ahead: the mirror brings it
       echo "$name $b: hub ${h:0:9} and GitHub ${u:0:9} diverged -- merge GitHub's $b into it, then push to the hub"; continue
@@ -893,7 +901,7 @@ release_lock() {  # one release or verdict at a time: base, lease and forward mu
   # name can itself contain .tmp.; include hidden and no-longer-configured repos.
   if [[ -d "$RSTATE" ]]; then
     find "$RSTATE" -regextype posix-extended -maxdepth 1 -type f \
-      -regex '.*/[^/]+\.(request|lease|stuck)\.tmp\.[0-9]+' -delete || return 1
+      -regex '.*/[^/]+\.(request|lease|stuck|send)\.tmp\.[0-9]+' -delete || return 1
   fi
 }
 cmd_release() {
@@ -903,6 +911,20 @@ cmd_release() {
   # All Git transport bounds live in hub_network_git, including manual commands.
   for e in $GIT_HUB_REPOS; do e="${e%%:*}"; release_one "${e##*/}" || rc=1; release_prs "${e##*/}" || rc=1; done
   return "$rc"
+}
+
+send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip of a pull request branch, then queue it
+  local name="$1" b="$2" sha="$3" globs
+  globs="$(pr_globs "$name")"
+  [[ -n "$globs" && "$b" =~ $PR_NAME_RE ]] && pr_match "$b" "$globs" \
+    || { echo "git-hub send: $name $b is not a pull request branch (git_hub_pr_branches)" >&2; return 2; }
+  held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }
+  release_lock || return 1
+  [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] \
+    || { echo "git-hub send: the hub's $b is not $sha -- push it to the hub first" >&2; return 2; }
+  atomic "$RSTATE/$name.pr/${b//\//@}.send" "$sha" || return 1
+  rlog "$name $b ${sha:0:9}: asked to send" || return 1
+  release_prs "$name"
 }
 
 pr_lease_is() {  # <name> <branch> <sha>: that branch's open review is exactly this sha
@@ -1092,6 +1114,11 @@ cmd_gate() {
   if [[ "$cmd" =~ ^git-upload-pack\ \'([A-Za-z0-9._-]+)\.git\'$ ]]; then
     name="${BASH_REMATCH[1]}"; gate_known "$name" || { gate_refuse; return 2; }
     exec git -c safe.directory="$(bare "$name")" upload-pack "$(bare "$name")"
+  fi
+  if [[ "$cmd" =~ ^send\ ([A-Za-z0-9._-]+)\ ([A-Za-z0-9._/-]{1,200})\ ([0-9a-f]{40})$ ]]; then
+    name="${BASH_REMATCH[1]}"; f="${BASH_REMATCH[2]}"; sha="${BASH_REMATCH[3]}"   # before gate_known's own match
+    gate_known "$name" || { gate_refuse; return 2; }
+    send_pr "$name" "$f" "$sha"; return
   fi
   if [[ "$cmd" =~ ^github\ ([A-Za-z0-9._-]+)\ ([a-z-]+)$ ]]; then
     name="${BASH_REMATCH[1]}"; f="${BASH_REMATCH[2]}"

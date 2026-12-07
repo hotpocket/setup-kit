@@ -31,6 +31,7 @@ pcli() { env PATH="$PB:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="
 pgate() { SSH_ORIGINAL_COMMAND="$1" pcli gate; }
 PRS="$HH/.local/state/git-hub/release"; PLOG="$HH/.local/state/git-hub/release.log"
 up_tip() { git --git-dir="$UPD" rev-parse -q --verify "refs/heads/$1"; }
+psend() { pgate "send deck $1 $(git --git-dir="$HUBD" show-ref --verify --hash "refs/heads/$1")"; }   # ask for its review
 
 # follow-only: the update hook refuses pushers the default branch, nothing else
 c1="$(git -C "$W" checkout -q -b feature/a && pc c1)"
@@ -41,7 +42,13 @@ assert 'PR1. follow-only default branch refuses any pushed update, over ssh or n
   '(( rc != 0 && rc3 != 0 && rc2 == 0 )) && grep -q "follows GitHub here" "$TMP/out" && grep -q "follows GitHub here" "$TMP/out3" && [[ "$(git --git-dir="$HUBD" rev-parse develop)" == "$c0" ]]'
 
 pcli release
-assert 'PR2. release queues a pull request branch review over what GitHub lacks; nothing forwarded' \
+assert 'PS1. a pushed pull request branch nobody asked to send is a backup: no review, no log line' \
+  '[[ ! -e "$PRS/deck.pr/feature@a.request" ]] && ! grep -q "feature/a" "$PLOG" 2>/dev/null'
+pgate "send deck feature/a $c0"; rc=$?; pgate "send deck feature/a ${c1:0:12}"; rc2=$?
+assert 'PS2. send refuses a sha that is not the hub tip, and a short sha' \
+  '(( rc == 2 && rc2 == 2 )) && [[ ! -e "$PRS/deck.pr/feature@a.request" ]]'
+psend feature/a
+assert 'PR2. send queues a pull request branch review over what GitHub lacks; nothing forwarded' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@a.request")" == "deck feature/a $c0 $c1" && "$(cut -d" " -f3 "$PRS/deck.pr/feature@a.lease")" == gate && -z "$(up_tip feature/a)" ]] && grep -q "pull request branch review queued" "$PLOG"'
 assert 'PR3. its brief names the branch, the exact forward and Brandon'"'"'s yes' \
   'grep -q "Pull request branch review: deck feature/a" "$PRS/deck.pr/feature@a.request" && grep -q "forwards exactly $c1 to GitHub'"'"'s feature/a" "$PRS/deck.pr/feature@a.request" && grep -q -- "--ok=<thread id>/<message id>" "$PRS/deck.pr/feature@a.request" && grep -q "names both" "$PRS/deck.pr/feature@a.request"'
@@ -71,9 +78,12 @@ assert 'PR10. his yes is in release.log before the forward line' \
 pcli release
 assert 'PR11. GitHub equal to the hub: no new review' '[[ ! -e "$PRS/deck.pr/feature@a.request" ]]'
 
-c2="$(pc c2)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
+c2="$(pc c2)"; git -C "$W" push -q "$HUBD" feature/a; psend feature/a
 c3="$(pc c3)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
-assert 'PR12. a newer push supersedes the open review; base is GitHub'"'"'s tip' \
+assert 'PS5. a newer push closes the open review until it is sent again' \
+  '[[ ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.lease" ]]'
+psend feature/a
+assert 'PR12. a newer push, sent, supersedes the open review; base is GitHub'"'"'s tip' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@a.request")" == "deck feature/a $c1 $c3" && "$(cut -d" " -f1 "$PRS/deck.pr/feature@a.lease")" == "$c3" ]]'
 pgate "verdict deck $c2 pass --branch=feature/a --sol=task-2 --ok=t/m 'late'"; rc=$?
 assert 'PR13. a verdict on the superseded sha forwards nothing' '(( rc != 0 )) && [[ "$(up_tip feature/a)" == "$c1" ]]'
@@ -81,19 +91,20 @@ pgate "verdict deck $c3 reject --branch=feature/a 'fails the gate'"; rc=$?; pcli
 assert 'PR14. a reject is recorded, its review closed, and not reopened for the same tip' \
   '(( rc == 0 )) && [[ -e "$PRS/deck.rejected.d/$c3" && ! -e "$PRS/deck.pr/feature@a.request" && "$(up_tip feature/a)" == "$c1" ]]'
 
-git -C "$W" checkout -q -b feature/b "$c1"; c4="$(pc c4)"; git -C "$W" push -q "$HUBD" feature/b; pcli release
+git -C "$W" checkout -q -b feature/b "$c1"; c4="$(pc c4)"; git -C "$W" push -q "$HUBD" feature/b; psend feature/b
 assert 'PR15. a stacked branch is reviewed from the GitHub tip it extends' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@b.request")" == "deck feature/b $c1 $c4" ]]'
 assert 'PR41. a stacked branch'"'"'s brief reruns failures at the trusted develop, never at the range base' \
   'grep -q "rerun at ${c0:0:9}" "$PRS/deck.pr/feature@b.request" && ! grep -q "at ${c1:0:9}; only failures" "$PRS/deck.pr/feature@b.request"'
 
 git -C "$W" checkout -q -b gh-side "$c1"; c5="$(pc c5)"; git -C "$W" push -q "$UPD" "$c5:refs/heads/feature/a"
-git -C "$W" checkout -q feature/a; c6="$(pc c6)"; git -C "$W" push -q "$HUBD" feature/a; pcli release
+git -C "$W" checkout -q feature/a; c6="$(pc c6)"; git -C "$W" push -q "$HUBD" feature/a; psend feature/a
 assert 'PR16. diverged from GitHub: named, not reviewed' \
   'grep -q "feature/a: hub ${c6:0:9} and GitHub ${c5:0:9} diverged" "$TMP/out" && [[ ! -e "$PRS/deck.pr/feature@a.request" ]]'
 
-git -C "$W" checkout -q -b other/x "$c0"; c7="$(pc c7)"; git -C "$W" push -q "$HUBD" other/x; pcli release
-assert 'PR17. a branch outside the globs is never reviewed' '[[ -z "$(ls "$PRS/deck.pr" | grep other)" ]]'
+git -C "$W" checkout -q -b other/x "$c0"; c7="$(pc c7)"; git -C "$W" push -q "$HUBD" other/x; psend other/x; rc=$?; pcli release
+assert 'PR17. a branch outside the globs is never reviewed, and send refuses it' \
+  '(( rc == 2 )) && [[ -z "$(ls "$PRS/deck.pr" | grep other)" ]]'
 
 pcli forward deck feature/b; rc=$?
 assert 'PR18. manual forward refused for a pull request repo' '(( rc != 0 )) && grep -q "only reviewed pull request branches leave" "$TMP/out" && [[ -z "$(up_tip feature/b)" ]]'
@@ -117,12 +128,12 @@ echo 'git_hub_follow_only="deck=develop"' >> "$CONF"
 git -C "$W" push -q "$UPD" "$c10:refs/heads/develop"   # GitHub catches up: the hub's develop is on it again
 
 echo git_hub_hold=deck >> "$CONF"; rm -rf "$PRS/deck.pr"; pcli release; pgate pending; cp "$TMP/out" "$TMP/held-pending"
-pgate "verdict deck $c4 pass --branch=feature/b --sol=task-4 --ok=t/m 'held'"; rc=$?
-assert 'PR23. held: no pull request review, nothing pending, no pass' \
-  '[[ ! -e "$PRS/deck.pr" ]] && ! grep -q "^=== deck" "$TMP/held-pending" && (( rc != 0 )) && [[ -z "$(up_tip feature/b)" ]]'
+pgate "verdict deck $c4 pass --branch=feature/b --sol=task-4 --ok=t/m 'held'"; rc=$?; psend feature/b; rc2=$?
+assert 'PR23. held: no pull request review, nothing pending, no pass, no send' \
+  '[[ ! -e "$PRS/deck.pr" ]] && ! grep -q "^=== deck" "$TMP/held-pending" && (( rc != 0 && rc2 == 1 )) && grep -q "is held" "$TMP/out" && [[ -z "$(up_tip feature/b)" ]]'
 sed -i '/^git_hub_hold=/d' "$CONF"
 
-pcli release
+psend feature/b
 assert 'PR29. GitHub moved past the hub (feature/a at a commit the hub lacked): its commits are fetched and the base found' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@b.request")" == "deck feature/b $c1 $c4" ]] && git --git-dir="$HUBD" cat-file -e "$c5^{commit}"'
 chmod 444 "$PLOG"
@@ -139,35 +150,35 @@ assert 'PR30. the hub refuses replacement refs' '(( rc != 0 )) && grep -q "repla
 devtip="$(up_tip develop)"
 # the hub's develop ahead of GitHub's (never happens with the mirror; planted here): reviews wait, none queued
 git -C "$W" checkout -q -b feature/v "$devtip"; v1="$(pc v1)"; git -C "$W" push -q "$HUBD" feature/v
-saved="$(git --git-dir="$HUBD" rev-parse develop)"; hub_develop "$v1"; pcli release
+saved="$(git --git-dir="$HUBD" rev-parse develop)"; hub_develop "$v1"; psend feature/v
 assert 'PR40. the hub'"'"'s develop not on GitHub'"'"'s: no review is queued (its gate could not be trusted)' \
   'grep -q "pull request branches wait for the mirror" "$TMP/out" && [[ ! -e "$PRS/deck.pr/feature@v.request" ]]'
 git --git-dir="$HUBD" update-ref refs/heads/develop "$saved"
 git -C "$W" checkout -q -b feature/s1 "$devtip"; s1="$(pc s1)"; git -C "$W" branch -q fix/s1 "$s1"
-git -C "$W" push -q "$HUBD" feature/s1 fix/s1; pcli release
+git -C "$W" push -q "$HUBD" feature/s1 fix/s1; psend feature/s1; psend fix/s1
 pgate "verdict deck $s1 pass --branch=feature/s1 --sol=task-6 --ok=noslash 'x'"; rc4=$?
 pgate "verdict deck $s1 pass --sol=task-6 --ok=t/m 'one commit, two branches'"; rc=$?
 assert 'PR31. a yes that is not <thread>/<message> is refused' '(( rc4 == 2 ))'
 assert 'PR32. a pass at a sha with an open pull request review must name its branch' \
   '(( rc == 2 )) && grep -q "open pull request branch review: name it" "$TMP/out" && [[ -z "$(up_tip feature/s1)" && -z "$(up_tip fix/s1)" ]]'
-git -C "$W" checkout -q feature/s1; s2="$(pc s2)"; git -C "$W" push -q "$HUBD" feature/s1; pcli release
+git -C "$W" checkout -q feature/s1; s2="$(pc s2)"; git -C "$W" push -q "$HUBD" feature/s1; psend feature/s1
 pgate "verdict deck $s1 pass --branch=feature/s1 --sol=task-11 --ok=t/m 'yes for feature/s1'"; rcA=$?
 pgate "verdict deck $s1 pass --sol=task-11 --ok=t/m 'yes for feature/s1'"; rcN=$?
 assert 'PR42. A moved past X and re-leased, B open at X: a pass for A at X, named or not, forwards nothing (Fable)' \
   '(( rcA == 2 && rcN == 2 )) && [[ -z "$(up_tip feature/s1)" && -z "$(up_tip fix/s1)" && ! -e "$PRS/deck.reviewed.d/$s1" ]]'
-git -C "$W" checkout -q -b feature/t "$devtip"; t1="$(pc t1)"; git -C "$W" push -q "$HUBD" feature/t; pcli release
+git -C "$W" checkout -q -b feature/t "$devtip"; t1="$(pc t1)"; git -C "$W" push -q "$HUBD" feature/t; psend feature/t
 t2="$(pc t2)"; git -C "$W" push -q "$HUBD" feature/t
 pgate "verdict deck $t1 pass --branch=feature/t --sol=task-7 --ok=t/m 'before release saw the push'"; rc=$?
 assert 'PR33. a pass on a tip the branch has since moved past is refused before release runs' \
   '(( rc == 2 )) && grep -q "no longer the tip" "$TMP/out" && [[ -z "$(up_tip feature/t)" ]]'
-pcli release
+psend feature/t
 assert 'PR34. the brief runs the gate from GitHub'"'"'s develop, not from the range base' \
   'grep -q "gate as defined at ${devtip:0:9}" "$PRS/deck.pr/feature@t.request" && grep -q "${devtip:0:9} is the hub'"'"'s develop, on GitHub'"'"'s" "$PRS/deck.pr/feature@t.request"'
 read -r l1 _ l3 l4 _ < "$PRS/deck.pr/feature@t.lease"; echo "$l1 1 $l3 $l4 2" > "$PRS/deck.pr/feature@t.lease"; pcli release
 pgate "verdict deck $t2 pass --branch=feature/t --sol=task-8 --ok=t/m 'late yes'"; rc=$?
 assert 'PR35. a review stuck after two windows keeps its request, and a late yes still passes it' \
   '(( rc == 0 )) && [[ "$(up_tip feature/t)" == "$t2" ]]'
-git -C "$W" checkout -q -b feature/w "$devtip"; w1="$(pc w1)"; git -C "$W" push -q "$HUBD" feature/w; pcli release
+git -C "$W" checkout -q -b feature/w "$devtip"; w1="$(pc w1)"; git -C "$W" push -q "$HUBD" feature/w; psend feature/w
 touch "$TMP/github-down"; pgate "verdict deck $w1 pass --branch=feature/w --sol=task-9 --ok=t/m 'push fails'"; rc=$?; rm -f "$TMP/github-down"
 assert 'PR36. the proof of review is on disk before the push (a failed push leaves it, forwards nothing)' \
   '(( rc != 0 )) && [[ "$(cat "$PRS/deck.reviewed.d/$w1")" == "feature/w t/m" && -z "$(up_tip feature/w)" ]]'
@@ -177,30 +188,33 @@ long="feature/$(printf 'x%.0s' {1..60})/$(printf 'y%.0s' {1..60})/$(printf 'z%.0
 git -C "$W" checkout -q -b "$long" "$devtip"; pc l1 > /dev/null; git -C "$W" push -q "$HUBD" "$long"; pcli release
 assert 'PR38. a branch name over 200 characters is named and skipped, other reviews unaffected' \
   'grep -q "over 200 characters -- not forwarded" "$TMP/out" && [[ -z "$(ls "$PRS/deck.pr" | grep xxxxx)" ]]'
-git -C "$W" checkout -q feature/w; pc w2 > /dev/null; git -C "$W" push -q "$HUBD" feature/w; git -C "$W" push -q "$HUBD" "$w1:refs/heads/feature/w-alt"; pcli release
+git -C "$W" checkout -q feature/w; pc w2 > /dev/null; git -C "$W" push -q "$HUBD" feature/w; git -C "$W" push -q "$HUBD" "$w1:refs/heads/feature/w-alt"; psend feature/w-alt
 pgate "verdict deck $w1 pass --branch=feature/w-alt --sol=task-10 --ok=t/m 'same commit, other branch'"; rc=$?
 assert 'PR39. a sha already passed for one branch is not passed again for another' \
   '(( rc == 2 )) && grep -q "already passed review as feature/w" "$TMP/out" && [[ -z "$(up_tip feature/w-alt)" ]]'
 
 # release review of da93be1: follow-up fixes
-git -C "$W" checkout -q -b feature/u "$devtip"; u1="$(pc u1)"; git -C "$W" branch -q fix/u "$u1"; git -C "$W" push -q "$HUBD" feature/u fix/u; pcli release
+git -C "$W" checkout -q -b feature/u "$devtip"; u1="$(pc u1)"; git -C "$W" branch -q fix/u "$u1"; git -C "$W" push -q "$HUBD" feature/u fix/u; psend feature/u; psend fix/u
 pgate "verdict deck $u1 reject --branch=feature/u 'fails the gate'"; rc=$?; pgate pending; cp "$TMP/out" "$TMP/pend-u"
 pgate "verdict deck $u1 pass --branch=fix/u --sol=task-12 --ok=t/m 'the other branch'"; rc2=$?
 assert 'PR43. a reject closes every open review at that commit: pending shows neither branch, a pass on the other is refused' \
   '(( rc == 0 && rc2 != 0 )) && ! grep -q "^=== deck $u1 " "$TMP/pend-u" && [[ ! -e "$PRS/deck.pr/fix@u.lease" && -z "$(up_tip fix/u)" ]]'
 git -C "$W" checkout -q -b feature/x "$devtip"; git -C "$W" commit -q --allow-empty -m "key AKIA$(printf 'Q%.0s' {1..16})"
-x1="$(git -C "$W" rev-parse HEAD)"; git -C "$W" push -q "$HUBD" feature/x; pcli release
+x1="$(git -C "$W" rev-parse HEAD)"; git -C "$W" push -q "$HUBD" feature/x; psend feature/x
 sed -i "1s/ $x1\$/ $devtip/" "$PRS/deck.pr/feature@x.request"   # planted: a request that names another commit than its lease
 pgate "verdict deck $x1 pass --branch=feature/x --sol=task-13 --ok=t/m 'request names another commit'"; rc=$?
 assert 'PR44. a pass whose open request names another commit is refused' '(( rc != 0 )) && [[ -z "$(up_tip feature/x)" ]]'
 pcli release
 assert 'PR45. a request rewritten under its lease keeps the hold reason' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@x.request")" == "deck feature/x $devtip $x1" ]] && grep -q "Held from unattended forward: possible secret" "$PRS/deck.pr/feature@x.request"'
+rm -f "$PRS/deck.pr/feature@x.send"; pcli release
+assert 'PS6. an open review of the tip stays open without a send record (reviews queued before send existed)' \
+  '[[ "$(head -1 "$PRS/deck.pr/feature@x.request")" == "deck feature/x $devtip $x1" && "$(cut -d" " -f1 "$PRS/deck.pr/feature@x.lease")" == "$x1" ]]'
 git -C "$W" checkout -q -b feature/k "$devtip"; k1="$(pc k1)"; git -C "$W" push -q "$HUBD" feature/k
-git --git-dir="$HUBD" tag feature/k "$devtip"; pcli release
+git --git-dir="$HUBD" tag feature/k "$devtip"; psend feature/k
 assert 'PR46. a hub tag named as a pull request branch: the review is still queued for the branch' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@k.request" 2>/dev/null)" == "deck feature/k $devtip $k1" ]]'
-rm -f "$PRS/deck.pr/feature@k".*; git --git-dir="$HUBD" tag develop "$c0"; pcli release
+rm -f "$PRS/deck.pr/feature@k".*; git --git-dir="$HUBD" tag develop "$c0"; psend feature/k
 assert 'PR47. a hub tag named as the default branch: the review is still queued for the branch' \
   '[[ "$(head -1 "$PRS/deck.pr/feature@k.request" 2>/dev/null)" == "deck feature/k $devtip $k1" ]]'
 git --git-dir="$HUBD" tag -d develop feature/k > /dev/null

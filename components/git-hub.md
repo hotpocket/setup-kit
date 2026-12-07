@@ -239,6 +239,8 @@ The forced command reads only `SSH_ORIGINAL_COMMAND`. It accepts:
 - `verdict <name> <sha> reject "<line>"`.
 - `git-upload-pack '<name>.git'`: read-only clone/fetch of a configured repo.
 - `github <name> <op>`, a JSON payload on stdin: the courier, below.
+- `send <name> <branch> <sha>`: ask for a pull request branch review of the hub's tip of `<branch>`, which must be
+  exactly `<sha>` (full 40 hex) and match `git_hub_pr_branches`; refused while held. The review is queued at once.
 
 Names must be configured repo basenames. Verdict SHAs are 7–40 lowercase hex
 characters. Reasons support shell-style quoting, with no evaluation; shell
@@ -278,10 +280,11 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
 - `git_hub_follow_only="name=branch"`: the hub's default branch (provisioning sets HEAD and `hub.followOnly`). The
   update hook refuses pushes to it over ssh ("open a pull request"); release never forwards it and only follows
   GitHub (back-propagation, the mirror). A pass on it forwards nothing.
-- `git_hub_pr_branches="name=glob,glob"`: each matching branch whose tip GitHub lacks gets its own review through
-  the gate (gate mode only), the range being everything GitHub lacks: base is the merge base with a GitHub branch
-  tip that leaves the fewest commits (GitHub's newer commits are fetched, objects only, to find it). A newer push
-  supersedes the open review; a branch diverged from GitHub's is named and waits for a merge. `pending` headers carry
+- `git_hub_pr_branches="name=glob,glob"`: a matching branch gets its own review through the gate (gate mode only)
+  only when someone asks for it with the gate's `send <name> <branch> <sha>` at the hub's tip and GitHub lacks that
+  tip; every other hub branch is a backup (Brandon, 2026-12-07). A newer push closes the review until it is sent
+  again; a review already open at the tip stays open. The range is everything GitHub lacks: base is the merge base with a GitHub branch
+  tip that leaves the fewest commits (GitHub's newer commits are fetched, objects only, to find it). A branch diverged from GitHub's is named and waits for a merge. `pending` headers carry
   the branch (`=== name sha issued branch`) and the relay keys its state by `name@branch`. A pass forwards exactly the
   reviewed sha to the same branch name, fast-forward or create; never forced, never deleted. Manual `forward` refuses.
   State: `release/<name>.pr/<branch with / as @>.{request,lease,stuck}`.
