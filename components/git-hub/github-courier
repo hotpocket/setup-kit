@@ -228,7 +228,7 @@ class Api:
         except urllib.error.HTTPError as e:
             if 300 <= e.code < 400:
                 die(f'{method} answered with a redirect ({e.code}); not followed', 1)
-            die(f'GitHub {e.code} on {method}: {github_message(e)}', 1)
+            die(f'GitHub {e.code} on {method}: {github_message(e)}{why_headers(e)}', 1)
         except TimeoutError:
             die(f'GitHub did not answer {method} within {DEADLINE} s', 1)
         except (urllib.error.URLError, OSError):
@@ -267,6 +267,19 @@ def github_message(e):
     parts = [str(j.get('message', ''))]
     parts += [str(x.get('message', '')) for x in j.get('errors') or [] if isinstance(x, dict)]
     return '; '.join(p for p in parts if p)[:300] or 'no message'
+
+
+def why_headers(e):
+    """On a 4xx, the reply headers that name why GitHub refused: the permission the call needs and the org's SSO
+    state (Brandon, 2026-12-08, after pr-open's 403). Response headers only, never a request header."""
+    if not 400 <= e.code < 500 or e.headers is None:
+        return ''
+    out = ''
+    for h in ('x-accepted-github-permissions', 'x-github-sso'):
+        v = e.headers.get(h)
+        if v is not None:
+            out += f' [{h}: {re.sub(r"[^ -~]", "?", str(v))[:200]}]'
+    return out
 
 
 def alarm(*_):

@@ -257,6 +257,9 @@ assert 'CO54. an owner token that will not decrypt fails closed, never the defau
 cg issue-open '{"title":"Echo this title","body":"b","ok":"'$OK'"}'
 assert 'CO55. a GitHub error is one line that never echoes the payload text' \
   '(( CRC == 1 )) && [[ "$(wc -l < "$CT/stderr")" == 1 ]] && grep -q "GitHub 422" "$CT/stderr" && ! grep -q "Echo this title" "$CT/stderr"'
+cg issue-open '{"title":"Refuse this","body":"b","ok":"'$OK'"}'
+assert 'CO70. a 4xx prints the permission and SSO reply headers, one line, no other header' \
+  '(( CRC == 1 )) && [[ "$(wc -l < "$CT/stderr")" == 1 ]] && grep -qF "GitHub 403 on POST: Resource not accessible by personal access token [x-accepted-github-permissions: issues=write] [x-github-sso: partial-results; organizations=1]" "$CT/stderr" && ! grep -q "never-shown" "$CT/stderr"'
 sed -i 's/^git_hub_text_deny=.*/git_hub_text_deny=/' "$CT/host.conf"
 cg comment '{"number":7,"body":"x","ok":"'$OK'"}'
 sed -i 's/^git_hub_text_deny=.*/git_hub_text_deny="claude, t3 code"/' "$CT/host.conf"

@@ -93,6 +93,10 @@ class H(BaseHTTPRequestHandler):
         if m == 'POST' and re.fullmatch(re.escape(REPO) + r'/pulls/\d+/reviews', p):
             return self.answer(200, {'id': 2, 'html_url': url + '/pull/7#review-2', 'state': 'COMMENTED'})
         if m == 'POST' and p == REPO + '/issues':
+            if 'Refuse' in body.get('title', ''):   # a 403 that names why, plus a header that is never printed
+                return self.answer(403, {'message': 'Resource not accessible by personal access token'}, headers=[
+                    ('X-Accepted-GitHub-Permissions', 'issues=write'), ('X-GitHub-SSO', 'partial-results; organizations=1'),
+                    ('X-Other', 'never-shown')])
             if 'Echo' in body.get('title', ''):
                 return self.answer(422, {'message': 'Validation Failed',
                                          'errors': [{'message': 'title ' + body['title'] + ' rejected'}]})
