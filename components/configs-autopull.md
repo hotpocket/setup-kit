@@ -57,8 +57,8 @@ runs `~/.local/lib/setup-kit/configs-autopull <checkout> <remote> <url> <ref>`:
 
 At the release (advanced, up to date, an interrupted update finished, or the
 source unreachable with HEAD at the last verified release), every run then runs
-the checkout's own `bin/rules-lint --write-roster` (`python3 -I`, 60 s cap, then
-killed 5 s later; a timeout is logged as one), as `.configs` `setup.sh install` does, so `~/.config/agent-roster.json`
+the checkout's own `bin/rules-lint --write-roster` (`python3 -I`, 30 s cap so the run stays inside the
+unit's 5 min limit, then killed 5 s later; a timeout is logged as one), as `.configs` `setup.sh install` does, so `~/.config/agent-roster.json`
 follows the checked-out Models table and `rules-lint` stays green after a
 released Models change. It writes only when the roster differs, so a run killed
 between the merge and the write is repaired by the next. A failed write keeps

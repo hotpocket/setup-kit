@@ -78,9 +78,11 @@ clean() { g diff --quiet && g diff --cached --quiet; }
 roster() {
   [[ -f bin/rules-lint ]] || return 0
   local out rc=0
-  out="$(timeout -k 5 60 python3 -I bin/rules-lint --write-roster 2>&1)" || rc=$?
+  # 30 s cap: two network calls (120 s each) plus this stay inside the unit's 5 min TimeoutStartSec.
+  out="$(timeout -k 5 30 python3 -I bin/rules-lint --write-roster 2>&1)" || rc=$?
   if (( rc )); then
-    (( rc == 124 || rc == 137 )) && out="rules-lint: timed out after 60s"
+    (( rc == 124 )) && out="rules-lint: timed out after 30s"
+    (( rc == 137 )) && out="rules-lint: killed (past the timeout grace, or by a signal)"
     say "ROSTER NOT REBUILT: $(grep -m1 '^rules-lint:' <<< "$out" || echo "rules-lint exit $rc") (the checkout stays at $(g rev-parse --short HEAD); retried next run)"; exit 1
   fi
   if grep -q '^Wrote' <<< "$out"; then say "rebuilt ~/.config/agent-roster.json"; fi
