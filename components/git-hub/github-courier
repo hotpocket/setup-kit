@@ -293,21 +293,41 @@ def alarm(*_):
 
 
 # ------------------------------------------------------------------ checks shared by ops
+def allowed_bases(a):
+    return [b.strip() for b in a.bases.split(',') if b.strip()]
+
+
 def base_ok(base, a):
-    if base not in [b.strip() for b in a.bases.split(',') if b.strip()]:
+    if base not in allowed_bases(a):
         refuse(f'base {base} is not in git_hub_pr_bases for {a.name}')
 
 
-def reviewed(sha, a):
-    """The branch that reviewed.d/<sha> names: written only by a review pass with Brandon's yes, before its push."""
+def approved_base_ok(target_base, approved_base, sha, a):
+    """Enforce the destination base recorded in reviewed.d/<sha> (Neon ruling a4093c63).
+    Legacy 2-field records without a base are accepted only when git_hub_pr_bases names a single base."""
+    base_ok(target_base, a)
+    if approved_base is not None:
+        if target_base != approved_base:
+            refuse(f'base {target_base} is not {approved_base}, the approved base for {sha[:9]}')
+        return
+    if len(allowed_bases(a)) != 1:
+        refuse(f'{sha[:9]} has no approved base in reviewed.d for multi-base git_hub_pr_bases')
+
+
+def reviewed_info(sha, a):
+    """(branch, approved_base_or_None) from reviewed.d/<sha>: written only by a review pass with Brandon's yes."""
     try:
         with open(os.path.join(a.reviewed, sha)) as f:
             words = f.readline().split()
     except OSError:
         words = []
-    if not words:
+    if len(words) < 2 or len(words) > 3:
         refuse(f'{sha[:9]} has no reviewed pass with Brandon\'s yes (reviewed.d)')
-    return words[0]
+    return words[0], (words[2] if len(words) == 3 else None)
+
+
+def reviewed(sha, a):
+    return reviewed_info(sha, a)[0]
 
 
 def reviewed_text(sha, a):
@@ -321,7 +341,7 @@ def reviewed_text(sha, a):
         return None
     except (OSError, UnicodeDecodeError, ValueError):
         refuse(f'the PR text kept for {sha[:9]} is unreadable')
-    if not isinstance(t, dict) or set(t) - {'ok'} != {'title', 'body'}:
+    if not isinstance(t, dict) or set(t) - {'ok', 'base'} != {'title', 'body'}:
         refuse(f'the PR text kept for {sha[:9]} is not {{title, body}}')
     return t
 
@@ -334,11 +354,16 @@ def branch_sha(api, branch):
     return o['sha']
 
 
-def reviewed_branch(api, branch, a):
+def reviewed_branch_info(api, branch, a):
     sha = branch_sha(api, branch)
-    if reviewed(sha, a) != branch:
+    rbranch, approved_base = reviewed_info(sha, a)
+    if rbranch != branch:
         refuse(f'{branch} at {sha[:9]} is not a reviewed pass of {branch}')
-    return sha
+    return sha, approved_base
+
+
+def reviewed_branch(api, branch, a):
+    return reviewed_branch_info(api, branch, a)[0]
 
 
 def pull(api, n):
@@ -363,7 +388,8 @@ def op_pr_open(p, a, api):
     if not any(fnmatch.fnmatchcase(head, g) for g in a.globs.split()):
         refuse(f'{head} is not a pull request branch (git_hub_pr_branches)')
     base_ok(p['base'], a)
-    sha = reviewed_branch(api, head, a)
+    sha, approved_base = reviewed_branch_info(api, head, a)
+    approved_base_ok(p['base'], approved_base, sha, a)
     text = reviewed_text(sha, a)
     if text is not None:   # the send's PR text, as scanned: posted verbatim, never replaced
         if 'title' in p or 'body' in p:
@@ -382,11 +408,27 @@ def op_pr_edit(p, a, api):
     body = {k: p[k] for k in ('title', 'body', 'base', 'state') if k in p}
     if not body:
         refuse('pr-edit changes nothing')
+    n = p['number']
+    sha = None
+    target = f'#{n}'
     if 'base' in body:
         base_ok(body['base'], a)
-    n = p['number']
+        pr = pull(api, n)
+        head = pr['head']
+        repo, sha, ref = head.get('repo'), str(head.get('sha', '')), head.get('ref')
+        if not isinstance(repo, dict) or str(repo.get('full_name', '')).lower() != a.repo.lower():
+            refuse(f'#{n} comes from a fork or another repo, not {a.repo}')
+        if pr.get('state') != 'open':
+            refuse(f'#{n} is not open')
+        if not SHA.fullmatch(sha):
+            refuse(f'#{n} head sha is invalid')
+        branch, approved_base = reviewed_info(sha, a)
+        if branch != ref:
+            refuse(f'#{n} head branch is not {branch}, the branch reviewed at {sha[:9]}')
+        approved_base_ok(body['base'], approved_base, sha, a)
+        target = f'#{n} base={body["base"]}'
     pr_text_guard(p, a, api, n)
-    return f'#{n}', None, lambda: pick(api.repo_json('PATCH', f'/pulls/{n}', body), 'number', 'html_url', 'state')
+    return target, sha, lambda: pick(api.repo_json('PATCH', f'/pulls/{n}', body), 'number', 'html_url', 'state')
 
 
 def pr_text_guard(p, a, api, n):
@@ -414,8 +456,12 @@ def op_pr_text(p, a, api):
         refuse(f'#{n} comes from a fork or another repo, not {a.repo}')
     if pr.get('state') != 'open':
         refuse(f'#{n} is not open')
-    if not SHA.fullmatch(sha) or reviewed(sha, a) != ref:
+    if not SHA.fullmatch(sha):
         refuse(f'#{n} head is not a reviewed pass of its branch')
+    branch, approved_base = reviewed_info(sha, a)
+    if branch != ref:
+        refuse(f'#{n} head is not a reviewed pass of its branch')
+    approved_base_ok(str(pr['base'].get('ref', '')), approved_base, sha, a)
     text = reviewed_text(sha, a)
     if text is None:
         refuse(f'no PR text was kept for {sha[:9]}')
@@ -443,7 +489,7 @@ def op_pr_ready(p, a, api):
 
 def op_pr_merge(p, a, api):
     n, sha = p['number'], p['sha']
-    branch = reviewed(sha, a)
+    branch, approved_base = reviewed_info(sha, a)
     pr = pull(api, n)
     head, base = pr['head'], pr['base']
     repo = head.get('repo')
@@ -455,7 +501,7 @@ def op_pr_merge(p, a, api):
         refuse(f'#{n} head branch is not {branch}, the branch reviewed at {sha[:9]}')
     if head.get('sha') != sha:
         refuse(f'#{n} head is not {sha[:9]}')
-    base_ok(str(base.get('ref', '')), a)
+    approved_base_ok(str(base.get('ref', '')), approved_base, sha, a)
     if 'title' not in p or 'message' not in p:   # else GitHub writes text the deny list never saw
         refuse('pr-merge needs title and message: the merge commit text is checked like any other')
     body = drop_none({'sha': sha, 'merge_method': p['method'], 'commit_title': p.get('title'),
@@ -617,17 +663,23 @@ def main():
                 t = json.loads(raw.decode('utf-8'), object_pairs_hook=no_duplicates)
             except (UnicodeDecodeError, ValueError):
                 refuse('PR text is not a JSON object {"title", "body"}')
-            if not isinstance(t, dict) or set(t) - {'ok'} != {'title', 'body'}:
-                refuse('PR text is a JSON object with title and body, and optionally ok')
+            if not isinstance(t, dict) or set(t) - {'ok', 'base'} != {'title', 'body'}:
+                refuse('PR text is a JSON object with title and body, and optionally ok and base')
             check('title', 'title', t['title'], a)
             check('body', 'body', t['body'], a)
             if 'ok' in t:   # where Brandon's yes is: the scan reads exactly that message
                 check('ok', 'ok', t['ok'], a)
+            bases = allowed_bases(a)
+            if 'base' in t:
+                check('base', 'branch', t['base'], a)
+                base_ok(t['base'], a)
+            elif len(bases) > 1:
+                refuse(f'PR text must name base (one of {", ".join(bases)})')
             if len((t['title'] + t['body']).encode()) + 2 * (t['body'].count('\n') + 3) > 98304:
                 refuse('PR text is over 96 KB once quoted for the scan')
         except Refused as e:
             die('refused: ' + str(e), 2)
-        print(json.dumps({k: t[k] for k in ('title', 'body', 'ok') if k in t}))
+        print(json.dumps({k: t[k] for k in ('title', 'body', 'ok', 'base') if k in t}))
         return
     token = os.environ.pop('GH_COURIER_TOKEN', '')
     if not re.fullmatch(r'[A-Za-z0-9_]{20,255}', token):

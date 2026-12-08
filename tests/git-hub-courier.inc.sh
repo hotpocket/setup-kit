@@ -272,6 +272,38 @@ CSTATE_STMT="s['flip'] = {'feature/x': '$CZ'}" cg pr-open '{"head":"feature/x","
 rm "$CRD/$CZ"
 assert 'CO59. the head moved between the logged line and the write: refused, nothing sent' 'refused "changed after it was logged"'
 
+# ---- approved destination base binding in reviewed.d (a4093c63 follow-up)
+sed -i 's/^git_hub_pr_bases=.*/git_hub_pr_bases=coclient=develop,release/' "$CT/host.conf"
+echo "feature/x $OK develop" > "$CRD/$CX"
+cg pr-open '{"head":"feature/x","base":"release","title":"t","body":"b","draft":false,"ok":"'$OK'"}'; rcO1=$CRC; cp "$CT/stderr" "$CT/err-o1"
+cg pr-open '{"head":"feature/x","base":"develop","title":"t","body":"b","draft":false,"ok":"'$OK'"}'; rcO2=$CRC
+assert 'CO72. multi-base pr-open enforces the approved base in reviewed.d, refusing another allowed base' \
+  '(( rcO1 == 2 && rcO2 == 0 )) && grep -q "approved base for" "$CT/err-o1"'
+cg pr-edit '{"number":7,"base":"release","ok":"'$OK'"}'; rcE1=$CRC; cp "$CT/stderr" "$CT/err-e1"
+cg pr-edit '{"number":7,"base":"develop","ok":"'$OK'"}'; rcE2=$CRC
+assert 'CO73. multi-base pr-edit base enforces the approved base in reviewed.d and binds head sha in release.log' \
+  '(( rcE1 == 2 && rcE2 == 0 )) && grep -q "approved base for" "$CT/err-e1" && logged "pr-edit #7 base=develop sha=$CX ok=$OK"'
+CSTATE_STMT='pr["head"]["sha"] = "'$CU'"' cg pr-edit '{"number":7,"base":"develop","ok":"'$OK'"}'; rcEu=$CRC
+CSTATE_STMT='pr["head"]["repo"]["full_name"] = "evil/coclient"' cg pr-edit '{"number":7,"base":"develop","ok":"'$OK'"}'; rcEf=$CRC
+CSTATE_STMT='pr["head"]["ref"] = "fix/y"' cg pr-edit '{"number":7,"base":"develop","ok":"'$OK'"}'; rcEb=$CRC
+assert 'CO74. pr-edit base refuses unreviewed head, fork head, or mismatched head branch' \
+  '(( rcEu == 2 && rcEf == 2 && rcEb == 2 ))'
+CSTATE_STMT='pr["base"]["ref"] = "release"' cg pr-merge '{"number":7,"sha":"'$CX'","method":"squash","title":"T","message":"M","ok":"'$OK'"}'
+assert 'CO75. multi-base pr-merge refuses a PR targeting another allowed base than reviewed.d recorded' \
+  'refused "approved base for"'
+mkdir -p "$CTD"; printf '%s' '{"title":"Sent title","body":"Sent body","base":"develop"}' > "$CTD/$CX"
+CSTATE_STMT='pr["base"]["ref"] = "release"' cg pr-text '{"number":7,"ok":"'$OK'"}'
+rm -f "$CTD/$CX"
+assert 'CO76. multi-base pr-text refuses a PR targeting another allowed base than reviewed.d recorded' \
+  'refused "approved base for"'
+echo "feature/x $OK" > "$CRD/$CX"   # legacy 2-field reviewed.d record (no approved base)
+cg pr-open '{"head":"feature/x","base":"develop","title":"t","body":"b","draft":false,"ok":"'$OK'"}'; rcLo=$CRC
+cg pr-edit '{"number":7,"base":"develop","ok":"'$OK'"}'; rcLe=$CRC
+cg pr-merge '{"number":7,"sha":"'$CX'","method":"squash","title":"T","message":"M","ok":"'$OK'"}'; rcLm=$CRC
+echo "feature/x $OK" > "$CRD/$CX"; sed -i 's/^git_hub_pr_bases=.*/git_hub_pr_bases=coclient=develop/' "$CT/host.conf"
+assert 'CO77. under multi-base config, a legacy 2-field reviewed.d record with no approved base fails closed on pr-open, pr-edit base, and pr-merge' \
+  '(( rcLo == 2 && rcLe == 2 && rcLm == 2 ))'
+
 # ---- the token: never in argv, output or logs
 cg get '{"path":"/repos/acme/coclient"}'; argv_clean=0; creq 'r and not any(x["leak"] for x in r)' && argv_clean=1
 python3 -c 'import time; time.sleep(5)' "$CTOKEN" & planted=$!

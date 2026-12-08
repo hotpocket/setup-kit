@@ -315,6 +315,43 @@ dgR="$(sha256sum < "$PRS/deck.pr/fix@rj.text" | cut -c1-64)"
 pgate "verdict deck $rj1 pass --branch=fix/rj --scan=s/m --text=$dgR --ok=t/m 'text fixed'"; rcP=$?
 assert 'SC18. a scan reject holds (commit, text) for its branch: same text refused; a new text gets this branch alone a fresh scan; the reject holds until that pass' \
   '(( rcSame == 2 && rcNew == 0 && rcSib == 2 && rcP == 0 && held_after == 1 )) && grep -q "rejected with this PR text; send it with a corrected text" "$TMP/rj-same" && grep -q "^=== deck $rj1 .* fix/rj$" "$TMP/rj-pend" && [[ "$rjrec" == "$rj1 $dgA" && ! -e "$PRS/deck.rejected.d/$rj1" && "$(up_tip fix/rj)" == "$rj1" ]]'
+# SC19-SC20: destination-anchored scan range (a4093c63 / 80a66c3 follow-up) and approved base in reviewed.d
+echo 'git_hub_pr_bases="deck=develop"' >> "$CONF"
+git -C "$W" checkout -q -b feature/sibling "$devtip"
+git -C "$W" commit -q --allow-empty -m "sib1 AKIA$(printf 'Z%.0s' {1..16})"; sib1="$(git -C "$W" rev-parse HEAD)"
+git -C "$W" push -q "$UPD" feature/sibling
+git -C "$W" checkout -q -b fix/dest "$sib1"; dest1="$(pc dest1)"; git -C "$W" push -q "$HUBD" fix/dest
+printf '%s' '{"title":"Dest work","body":"B"}' | pgate "send deck fix/dest $dest1"; pcli release
+cp "$PRS/deck.pr/fix@dest.request" "$TMP/brief-dest" 2>/dev/null || : > "$TMP/brief-dest"
+dgDest="$(sha256sum < "$PRS/deck.pr/fix@dest.text" | cut -c1-64)"
+rm -f "$PRS/deck.pr/fix@dest.dest"
+pgate "verdict deck $dest1 pass --branch=fix/dest --scan=s/m --text=$dgDest --ok=t/m 'missing dest'"; rcNoDest=$?
+echo develop > "$PRS/deck.pr/fix@dest.dest"
+sed -i '/^git_hub_pr_bases=/d' "$CONF"; echo 'git_hub_pr_bases="deck=develop,release"' >> "$CONF"
+pgate "verdict deck $dest1 pass --branch=fix/dest --scan=s/m --text=$dgDest --ok=t/m 'expanded to multi-base'"; rcExpMulti=$?
+sed -i '/^git_hub_pr_bases=/d' "$CONF"; echo 'git_hub_pr_bases="deck=develop"' >> "$CONF"
+pgate "verdict deck $dest1 pass --branch=fix/dest --scan=s/m --text=$dgDest --ok=t/m 'dest anchored'"; rcDest=$?
+assert 'SC19. scan range is anchored to GitHub'"'"'s approved destination branch, not a closer sibling GitHub branch; verdict refuses missing .dest or expanded multi-base without JSON base and records approved base in reviewed.d' \
+  '(( rcNoDest == 2 && rcExpMulti == 2 && rcDest == 0 )) && [[ "$(head -1 "$TMP/brief-dest")" == "deck fix/dest $devtip $dest1" ]] && grep -qF "git diff $devtip $dest1" "$TMP/brief-dest" && grep -qF "  - sib1 " "$TMP/brief-dest" && grep -q "Held from unattended forward: possible secret" "$TMP/brief-dest" && [[ "$(cat "$PRS/deck.reviewed.d/$dest1")" == "fix/dest t/m develop" ]]'
+sed -i '/^git_hub_pr_bases=/d' "$CONF"; echo 'git_hub_pr_bases="deck=develop,release"' >> "$CONF"
+git -C "$W" checkout -q -b release "$c0"; reltip="$(pc rel0)"; git -C "$W" push -q "$UPD" release
+git -C "$W" checkout -q -b fix/multi "$devtip"; mbase1="$(pc mbase1)"; git -C "$W" push -q "$HUBD" fix/multi
+printf '%s' '{"title":"No base","body":"B"}' | pgate "send deck fix/multi $mbase1"; rcNoBase=$?
+printf '%s' '{"title":"Bad base","body":"B","base":"main"}' | pgate "send deck fix/multi $mbase1"; rcBadBase=$?
+printf '%s' '{"title":"To release","body":"B","base":"release"}' | pgate "send deck fix/multi $mbase1"; rcRelSend=$?; pcli release
+cp "$PRS/deck.pr/fix@multi.request" "$TMP/brief-multi-rel" 2>/dev/null || : > "$TMP/brief-multi-rel"
+dgRel="$(sha256sum < "$PRS/deck.pr/fix@multi.text" 2>/dev/null | cut -c1-64)"
+printf '%s' '{"title":"To develop","body":"B","base":"develop"}' | pgate "send deck fix/multi $mbase1"; rcDevSend=$?; pcli release
+cp "$PRS/deck.pr/fix@multi.request" "$TMP/brief-multi-dev" 2>/dev/null || : > "$TMP/brief-multi-dev"
+pgate "verdict deck $mbase1 pass --branch=fix/multi --scan=s/m --text=$dgRel --ok=t/m 'old release digest'"; rcOldDig=$?
+dgDev="$(sha256sum < "$PRS/deck.pr/fix@multi.text" 2>/dev/null | cut -c1-64)"
+pgate "verdict deck $mbase1 pass --branch=fix/multi --scan=s/m --text=$dgDev --ok=t/m 'develop pass'"; rcMultiPass=$?
+sed -i '/^git_hub_pr_bases=/d' "$CONF"; echo 'git_hub_pr_bases="deck=missing-base"' >> "$CONF"
+git -C "$W" checkout -q -b fix/nobase "$devtip"; nb1="$(pc nb1)"; git -C "$W" push -q "$HUBD" fix/nobase
+printf '%s' '{"title":"Missing dest","body":"B"}' | pgate "send deck fix/nobase $nb1"; pcli release
+nb_queued=0; [[ -e "$PRS/deck.pr/fix@nobase.request" ]] && nb_queued=1
+assert 'SC20. multi-base send requires a valid base, anchors scan and brief to it, invalidates prior base digest on re-send, records it in reviewed.d, and fails closed if destination is absent on GitHub' \
+  '(( rcNoBase == 2 && rcBadBase == 2 && rcRelSend == 0 && rcDevSend == 0 && rcOldDig == 2 && rcMultiPass == 0 && nb_queued == 0 )) && [[ "$(head -1 "$TMP/brief-multi-rel")" == "deck fix/multi $c0 $mbase1" ]] && grep -qF "for this work going to release:" "$TMP/brief-multi-rel" && [[ "$(head -1 "$TMP/brief-multi-dev")" == "deck fix/multi $devtip $mbase1" ]] && grep -qF "for this work going to develop:" "$TMP/brief-multi-dev" && [[ "$(cat "$PRS/deck.reviewed.d/$mbase1")" == "fix/multi t/m develop" ]]'
 mv "$CONF.noscan" "$CONF"; pgate "verdict deck $st1 pass --branch=fix/st --scan=scan-thread/msg-10 --text=$dgA --ok=t/m 'not a scan repo'"; rc=$?
 assert 'SC4. --scan is refused for a repo that gets Sol' '(( rc == 2 )) && [[ -z "$(up_tip fix/st)" ]]'
 

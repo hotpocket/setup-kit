@@ -306,7 +306,7 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
 - `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --sol=<task>
   --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it. The yes is fsynced into
   `release.log` before the push (no log line, no forward), and a pull request branch pass writes
-  `release/<name>.reviewed.d/<sha>` (`<branch> <ok>`), the courier's only proof of review. No content path for these
+  `release/<name>.reviewed.d/<sha>` (`<branch> <ok> [base]`), the courier's only proof of review. No content path for these
   repos: every forward is a reviewed pass.
 - `git_hub_mirror="name ..."`: `git-hub mirror` every 15 minutes (`git-hub-mirror.timer`) reads GitHub with the
   sealed token and creates or fast-forwards hub branches; it never deletes or rewinds one, names a branch the hub is
@@ -334,9 +334,9 @@ the payload's text.
 
 | Op | Payload (`?` optional) | Rule |
 | --- | --- | --- |
-| `pr-open` | `head base title? body? draft` | head matches `git_hub_pr_branches`, and its GitHub sha is a reviewed pass of that branch. A sha sent with its PR text (`text.d/<sha>`): that text is posted and a payload title or body is refused; otherwise both are required |
-| `pr-edit` | `number title? body? base? state?` | `state` open or closed |
-| `pr-text` | `number` | the open pull request's head, from this repo, is a reviewed pass of its branch with kept PR text: PATCH exactly that title and body |
+| `pr-open` | `head base title? body? draft` | head matches `git_hub_pr_branches`, its GitHub sha is a reviewed pass of that branch, and `base` matches the approved base bound in `reviewed.d/<sha>`. A sha sent with its PR text (`text.d/<sha>`): that text is posted and a payload title or body is refused; otherwise both are required |
+| `pr-edit` | `number title? body? base? state?` | `state` open or closed; changing `base` requires an open non-fork pull request whose head is a reviewed pass of its branch bound to that exact `base` |
+| `pr-text` | `number` | the open pull request's head, from this repo, is a reviewed pass of its branch bound to the pull request's `base` with kept PR text: PATCH exactly that title and body |
 | `pr-ready` | `number` | fixed GraphQL `markPullRequestReadyForReview` |
 | `pr-merge` | `number sha method title? message?` | below |
 | `comment` | `number body` | |
@@ -356,12 +356,15 @@ sha, ok; never the text); a failed log write refuses. The write then re-runs eve
 the line would differ. A hold (`git_hub_hold`) refuses every op but `get`.
 
 A reviewed pass is `release/<name>.reviewed.d/<sha>`, written only when a pull request branch review passed
-with Brandon's yes and forwarded that sha; it names the branch. Nothing else counts: the forward mark
-`<name>/<branch>` does not.
+with Brandon's yes and forwarded that sha; it names the branch and, when `git_hub_pr_bases` is configured, the
+approved destination base (`send` anchors the scan diff and `suspicious` check to GitHub's tip of that destination
+branch rather than a closer sibling GitHub branch; multi-base repos require `"base"` in the send JSON). Nothing
+else counts: the forward mark `<name>/<branch>` does not.
 
 A merge is `merge` or `squash`, never rebase. Under the lock it reads the pull request and requires: open; head
 repo is the upstream itself, not a fork; head branch is the one `reviewed.d/<sha>` names; head sha is the
-payload's `sha`; base in `git_hub_pr_bases`. It merges with GitHub's `sha` guard. No auto-merge, merge queue
+payload's `sha`; base in `git_hub_pr_bases` and matching the approved base bound in `reviewed.d/<sha>` (legacy
+two-field records without a base are accepted only when `git_hub_pr_bases` lists a single base). It merges with GitHub's `sha` guard. No auto-merge, merge queue
 or update-branch; no workflow enable or disable; no tags.
 
 Unknown keys, repeated keys, wrong types and over-long fields are refused: title 256 bytes, body and message

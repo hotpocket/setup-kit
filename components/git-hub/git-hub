@@ -63,6 +63,24 @@ deploy_of() { local e; for e in $(conf_get git_hub_deploy ''); do [[ "${e%%=*}" 
 conf_words() { local -a w; read -r -a w <<< "$(conf_get "$1" '')"; printf '%s\n' "${w[@]}"; }   # no pathname expansion
 pr_globs() { local e; while read -r e; do [[ -n "$e" && "${e%%=*}" == "$1" ]] && echo "${e#*=}" | tr , ' '; done < <(conf_words git_hub_pr_branches); return 0; }
 pr_match() { local g; local -a gs; read -r -a gs <<< "$2"; for g in "${gs[@]}"; do [[ "$1" == $g ]] && return 0; done; return 1; }
+pr_bases_csv() { conf_entry git_hub_pr_bases "$1"; }
+pr_bases_list() { tr ',' '\n' <<< "$(pr_bases_csv "$1")" | awk 'NF'; }
+pr_base_allowed() { [[ -n "$2" ]] && pr_bases_list "$1" | grep -qxF -- "$2"; }
+pr_dest_resolve() {  # <name> <text json file>: prints approved destination base; rc 0 single/named (empty if unset), rc 2 missing/invalid for multi-base
+  local name="$1" tfile="$2" tbase=""
+  local -a bases=()
+  mapfile -t bases < <(pr_bases_list "$name")
+  if [[ -s "$tfile" ]]; then
+    tbase="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base", ""))' "$tfile" 2>/dev/null)" || return 2
+  fi
+  if [[ -n "$tbase" ]]; then
+    pr_base_allowed "$name" "$tbase" || return 2
+    echo "$tbase"; return 0
+  fi
+  if (( ${#bases[@]} == 0 )); then echo ""; return 0; fi
+  if (( ${#bases[@]} == 1 )); then echo "${bases[0]}"; return 0; fi
+  return 2
+}
 follow_only() { [[ -n "$(hub_follow_branch "$1")" ]]; }
 needs_ok() { [[ " $(conf_get git_hub_needs_ok '') " == *" $1 "* ]]; }
 # git_hub_scan="name=<security seat thread> ...": that repo's pull request branch reviews are one light scan by an Opus
@@ -554,7 +572,7 @@ approved_rules() {  # approved_rules <name> <bare> <base> <sha>: prints "<full s
   [[ -n "$files" ]] && echo "${shas# }|$(tr ' ' '\n' <<<"${files# }" | sort | tr '\n' ' ' | sed 's/ $//')"
   return 0
 }
-pr_brief() {  # <name> <branch> <base> <sha> <trusted sha> <state prefix>: a pull request branch review's brief
+pr_brief() {  # <name> <branch> <base> <sha> <trusted sha> <state prefix> [dest]: a pull request branch review's brief
   if [[ -n "$(scan_seat "$1")" ]]; then scan_brief "$@"; else review_brief "$1" "$2" "$3" "$4" pr "$5"; fi
 }
 # Shared approval-check clauses across scan step 4, ok_note, rule_note's ordinary yes and rule_note's correction path
@@ -565,16 +583,20 @@ LATER_TURNS_CLAUSE="After the yes, read his later messages in that thread (t3_th
 COMPLETE_READ_CLAUSE="A forward read of his later messages (starting with t3_thread_read afterPosition at that turn's position in its source thread, or afterPosition=-1 for a whole-thread read, including in the original thread for a fork) is complete only when t3_thread_read returns hasMore false: pass each nextPosition as the next afterPosition until it does. Every message relied on or ruled out is read in full when it comes back textTruncated (itemId with textOffset=nextTextOffset, or a higher maxCharsPerItem), including the yes itself. A read that cannot be completed means there is no yes."
 
 scan_brief() {  # the send scan (design pipeline-2026-12-07 step 5): one read, a fixed checklist, one verdict line
-  local name="$1" b="$2" base="$3" sha="$4" p="$6" d range text=""
+  local name="$1" b="$2" base="$3" sha="$4" p="$6" dest="${7:-}" d range text=""
   d="$(bare "$name")"; range="$(review_range "$base" "$sha")"
-  local digest="<none: no PR text>" okp="" dest
-  dest="$(conf_entry git_hub_pr_bases "$name")"   # one base: the yes is for it; several or none: his yes must name one
-  [[ -n "$dest" && "$dest" != *,* ]] || dest="the one base his yes names (allowed: ${dest:-none, so no pass})"
+  local digest="<none: no PR text>" okp="" tbase=""
   local slug; slug="$(hg "$d" config --get hub.upstream)"; slug="${slug#git@github.com:}"; slug="${slug#https://github.com/}"; slug="${slug%.git}"
   if [[ -s "$p.text" ]]; then
     okp="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("ok", ""))' "$p.text" 2>/dev/null)"   # a bare CR could start a display line: shown escaped
+    tbase="$(python3 -I -c 'import json,sys; print(json.load(open(sys.argv[1])).get("base", ""))' "$p.text" 2>/dev/null)"
     text="$(python3 -I -c 'import json,sys; t=json.load(open(sys.argv[1])); print(t["title"].replace("\r","\\r")); print(); print(t["body"].replace("\r","\\r"))' "$p.text" 2>/dev/null)"
     digest="$(sha256sum < "$p.text" | cut -c1-64)"
+  fi
+  [[ -n "$dest" ]] || dest="$tbase"
+  if [[ -z "$dest" ]]; then
+    dest="$(conf_entry git_hub_pr_bases "$name")"   # one base: the yes is for it; several or none: his yes must name one
+    [[ -n "$dest" && "$dest" != *,* ]] || dest="the one base his yes names (allowed: ${dest:-none, so no pass})"
   fi
   printf '%s\n' \
     "Send scan: $name $b $base..$sha, $(hg "$d" rev-list --count "$range") commit(s) GitHub does not have yet." \
@@ -892,36 +914,58 @@ release_prs() {  # release_prs <name>; under the release lock
     [[ "$b" =~ $PR_NAME_RE ]] || { echo "$name $b: branch name outside [A-Za-z0-9._/-] -- not forwarded"; continue; }
     (( ${#b} <= 200 )) || { echo "$name ${b:0:60}...: branch name over 200 characters -- not forwarded"; continue; }
     key="${b//\//@}"; live[$key]=1; p="$RSTATE/$name.pr/$key"; u="${gh[$b]:-}"
-    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && ! retry_ok "$p" "$h" && { rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text" "$p.retry"; continue; }
-    if [[ "$u" == "$h" ]]; then rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text"; continue; fi
+    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && ! retry_ok "$p" "$h" && { rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text" "$p.retry" "$p.dest"; continue; }
+    if [[ "$u" == "$h" ]]; then rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text" "$p.dest"; continue; fi
     # Only a tip someone asked to send (gate `send`) is reviewed, and an open review of this tip stays open; any
     # other hub branch is a backup (Brandon, 2026-12-07). A newer push closes the review until it is sent again.
     if [[ "$(cat "$p.send" 2>/dev/null)" != "$h" ]]; then
       rm -f "$p.send" "$p.text"   # an ask for another tip is spent: the branch moved on
       lsha=""; read -r lsha _ 2>/dev/null < "$p.lease"
-      [[ "$lsha" == "$h" ]] || { rm -f "$p.request" "$p.lease" "$p.stuck"; continue; }
+      [[ "$lsha" == "$h" ]] || { rm -f "$p.request" "$p.lease" "$p.stuck" "$p.dest"; continue; }
     fi
     if [[ -n "$u" ]] && ! hg "$d" merge-base --is-ancestor "$u" "$h" 2>/dev/null; then
       hg "$d" merge-base --is-ancestor "$h" "$u" 2>/dev/null && continue   # GitHub ahead: the mirror brings it
       echo "$name $b: hub ${h:0:9} and GitHub ${u:0:9} diverged -- merge GitHub's $b into it, then push to the hub"; continue
     fi
+    local dest="" anchor="" dt="" rbase=""
+    if ! dest="$(pr_dest_resolve "$name" "$p.text")"; then
+      echo "$name $b: no valid destination base (git_hub_pr_bases=$(pr_bases_csv "$name")) -- not queued"
+      rm -f "$p.request" "$p.lease" "$p.stuck" "$p.dest"; continue
+    fi
+    if [[ -n "$dest" ]]; then anchor="$dest"
+    elif [[ -n "$(scan_seat "$name")" ]]; then anchor="$head"; fi
     base=""; best=""
-    for t in "${gh[@]}"; do   # a merge base with a GitHub tip is a commit GitHub has
-      t="$(hg "$d" merge-base "$t" "$h" 2>/dev/null)" && [[ -n "$t" ]] || continue
-      n="$(hg "$d" rev-list --count "$t..$h")" || continue
-      if [[ -z "$best" ]] || (( n < best )); then best="$n"; base="$t"; fi
-    done
-    [[ -n "$base" ]] || { echo "$name $b: no commit under ${h:0:9} is on GitHub -- not forwarded"; continue; }
-    (( best > 0 )) || { echo "$name $b: ${h:0:9} adds no commit GitHub lacks -- nothing to review"; continue; }
-    [[ "$(cat "$p.stuck" 2>/dev/null)" == "$h" ]] && continue
+    if [[ -n "$anchor" ]]; then
+      # Destination-anchored range (Neon ruling a4093c63 / 80a66c3 follow-up): never anchor to a closer sibling GitHub branch.
+      dt="${gh[$anchor]:-}"
+      if [[ -z "$dt" ]] || ! hg "$d" cat-file -e "$dt^{commit}" 2>/dev/null; then
+        echo "$name $b: GitHub's destination branch $anchor is absent or unreadable -- pull request branch waits"
+        rm -f "$p.request" "$p.lease" "$p.stuck" "$p.dest"; continue
+      fi
+      base="$(hg "$d" merge-base "$dt" "$h" 2>/dev/null)" || base=""
+      [[ -n "$base" ]] || { echo "$name $b: no commit under ${h:0:9} is on GitHub's $anchor -- not forwarded"; continue; }
+      best="$(hg "$d" rev-list --count "$base..$h" 2>/dev/null)" || best=""
+      (( ${best:-0} > 0 )) || { echo "$name $b: ${h:0:9} adds no commit GitHub's $anchor lacks -- nothing to review"; continue; }
+    else
+      for t in "${gh[@]}"; do   # a merge base with a GitHub tip is a commit GitHub has
+        t="$(hg "$d" merge-base "$t" "$h" 2>/dev/null)" && [[ -n "$t" ]] || continue
+        n="$(hg "$d" rev-list --count "$t..$h")" || continue
+        if [[ -z "$best" ]] || (( n < best )); then best="$n"; base="$t"; fi
+      done
+      [[ -n "$base" ]] || { echo "$name $b: no commit under ${h:0:9} is on GitHub -- not forwarded"; continue; }
+      (( best > 0 )) || { echo "$name $b: ${h:0:9} adds no commit GitHub lacks -- nothing to review"; continue; }
+    fi
     lsha=""; lexp=""; lsent=""; ltries=""; tries=1; now="$(date +%s)"
     read -r lsha lexp _ lsent ltries 2>/dev/null < "$p.lease"
-    if [[ "$lsha" == "$h" ]]; then
+    [[ -s "$p.request" ]] && rbase="$(head -1 "$p.request" | cut -d' ' -f3)"
+    if [[ "$lsha" == "$h" && "$(cat "$p.dest" 2>/dev/null)" == "$dest" && ( -z "$rbase" || "$rbase" == "$base" ) ]]; then
+      [[ "$(cat "$p.stuck" 2>/dev/null)" == "$h" ]] && continue
       if (( ${lexp:-0} > now )); then
         [[ -s "$p.request" && "$(head -1 "$p.request" | cut -d' ' -f4)" == "$h" ]] && continue
         why="$(suspicious "$d" "$base" "$h")" || why="${why:-secret scan failed}"
+        if [[ -n "$dest" ]]; then atomic "$p.dest" "$dest" || return 1; else rm -f "$p.dest"; fi
         atomic "$p.request" "$name $b $base $h
-$(pr_brief "$name" "$b" "$base" "$h" "$trust" "$p")${why:+$'\n'"Held from unattended forward: $why."}" || return 1   # lease without its request: same issue, no new attempt
+$(pr_brief "$name" "$b" "$base" "$h" "$trust" "$p" "$dest")${why:+$'\n'"Held from unattended forward: $why."}" || return 1   # lease without its request: same issue, no new attempt
         continue
       fi
       if (( ${ltries:-1} >= 2 )); then
@@ -929,12 +973,15 @@ $(pr_brief "$name" "$b" "$base" "$h" "$trust" "$p")${why:+$'\n'"Held from unatte
         rlog "$name $b ${h:0:9}: pull request branch review ended twice without a verdict via gate -- needs a human"; continue
       fi
       tries=$(( ${ltries:-1} + 1 ))
+    else
+      rm -f "$p.request" "$p.lease" "$p.stuck"   # never pair an old request/lease/stuck marker with a new destination or range on kill -9
     fi
     issued="$now"; [[ "$lsent" =~ ^[1-9][0-9]*$ ]] && (( issued <= lsent )) && issued=$((lsent + 1))
     why="$(suspicious "$d" "$base" "$h")" || why="${why:-secret scan failed}"
+    if [[ -n "$dest" ]]; then atomic "$p.dest" "$dest" || return 1; else rm -f "$p.dest"; fi
     atomic "$p.lease" "$h $(( now + LEASE_H * 3600 )) gate $issued $tries" || return 1
     atomic "$p.request" "$name $b $base $h
-$(pr_brief "$name" "$b" "$base" "$h" "$trust" "$p")${why:+$'\n'"Held from unattended forward: $why."}" || return 1
+$(pr_brief "$name" "$b" "$base" "$h" "$trust" "$p" "$dest")${why:+$'\n'"Held from unattended forward: $why."}" || return 1
     rlog "$name $b ${base:0:9}..${h:0:9}: pull request branch review queued for gate (issue $issued, attempt $tries)"
   done < <(hg "$d" for-each-ref --format='%(refname:lstrip=2) %(objectname)' refs/heads)
   for f in "$RSTATE/$name.pr"/*; do   # a branch gone from the hub (pruned into $head) takes its review with it
@@ -952,7 +999,7 @@ release_lock() {  # one release or verdict at a time: base, lease and forward mu
   # name can itself contain .tmp.; include hidden and no-longer-configured repos.
   if [[ -d "$RSTATE" ]]; then
     find "$RSTATE" -regextype posix-extended -maxdepth 1 -type f \
-      -regex '.*/[^/]+\.(request|lease|stuck|send)\.tmp\.[0-9]+' -delete || return 1
+      -regex '.*/[^/]+\.(request|lease|stuck|send|dest)\.tmp\.[0-9]+' -delete || return 1
   fi
 }
 cmd_release() {
@@ -972,7 +1019,10 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   [[ "$b" != "$(head_of hg "$(bare "$name")")" ]] || { echo "git-hub send: $b is $name's default branch, never a pull request branch" >&2; return 2; }
   if [[ -n "$(scan_seat "$name")" ]]; then   # the PR text, {"title","body"} on stdin: the scan reads it, the courier posts it
     text="$(head -c 262145 | python3 -I "$KIT/components/git-hub/github-courier" text pr-open \
-      --deny "$(conf_get git_hub_text_deny '')" --ok-re "$OK_RE")" || return 2
+      --deny "$(conf_get git_hub_text_deny '')" --ok-re "$OK_RE" --bases "$(pr_bases_csv "$name")")" || return 2
+  else
+    pr_dest_resolve "$name" /dev/null >/dev/null \
+      || { echo "git-hub send: $name has multiple git_hub_pr_bases ($(pr_bases_csv "$name")); non-scan send cannot bind one" >&2; return 2; }
   fi
   p="$RSTATE/$name.pr/${b//\//@}"
   release_lock || return 1
@@ -994,7 +1044,7 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
     fi
   fi
   if [[ -n "$text" && "$(cat "$p.text" 2>/dev/null)" != "$text" ]]; then
-    rm -f "$p.request" "$p.lease" "$p.stuck"   # the open request shows the old text: a new scan reads the new one
+    rm -f "$p.request" "$p.lease" "$p.stuck" "$p.dest"   # the open request shows the old text/base: a new scan reads the new one
     atomic "$p.text" "$text" || return 1
   fi
   if [[ -n "$retry" ]]; then   # after the text: retry_ok checks the kept text against this digest
@@ -1043,19 +1093,28 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
     fi
     [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] || retry_ok "$p" "$sha" \
       || { echo "git-hub: ${sha:0:9} was rejected; push a new commit to $b for a new review" >&2; return 2; }
+    local dest="" p_dest=""
+    dest="$(pr_dest_resolve "$name" "$p.text")" \
+      || { echo "git-hub: $b at ${sha:0:9}: send has no valid destination base for current git_hub_pr_bases ($(pr_bases_csv "$name")); send again with base" >&2; return 2; }
+    p_dest="$(cat "$p.dest" 2>/dev/null)"
+    if [[ -n "$dest" && "$p_dest" != "$dest" ]]; then
+      echo "git-hub: $b at ${sha:0:9}: open review target base (${p_dest:-none}) does not match required base $dest; wait for release to re-queue" >&2; return 2
+    fi
     # Brandon's yes is on disk before the push (Fable, 2026-12-05): no log line, no forward
     # the courier's proof that this sha passed review with his yes, before the push (a crash after it leaves
     # GitHub equal to the hub, and release then closes the review); nothing else writes it
     if [[ -n "$ok" ]]; then
-      r="$(cut -d' ' -f1 "$RSTATE/$name.reviewed.d/$sha" 2>/dev/null)"
-      [[ -z "$r" || "$r" == "$b" ]] || { echo "git-hub: ${sha:0:9} already passed review as $r; push a distinct commit to $b" >&2; return 2; }
-      rlog_durable "$name $b ${sha:0:9}: forwarding pull request branch on Brandon's yes $ok" || return 1
-      atomic "$RSTATE/$name.reviewed.d/$sha" "$b $ok" || return 1
+      local rb="" _ro="" rdest=""
+      { read -r rb _ro rdest < "$RSTATE/$name.reviewed.d/$sha"; } 2>/dev/null
+      [[ -z "$rb" || ( "$rb" == "$b" && ( -z "$rdest" || "$rdest" == "$dest" ) ) ]] \
+        || { echo "git-hub: ${sha:0:9} already passed review as $rb${rdest:+ ($rdest)}; push a distinct commit to $b" >&2; return 2; }
+      rlog_durable "$name $b ${sha:0:9}: forwarding pull request branch on Brandon's yes $ok${dest:+ (base $dest)}" || return 1
+      atomic "$RSTATE/$name.reviewed.d/$sha" "$b $ok${dest:+ $dest}" || return 1
       if [[ -n "$text" ]]; then atomic "$RSTATE/$name.text.d/$sha" "$text" || return 1; fi   # the courier posts exactly it
     fi
     push_up "$d" "$up" "$sha:refs/heads/$b" "pull request branch, after review -- $note -- $line" || return 1
     atomic "$STATE/$name/$b" "$sha" || return 1
-    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text" "$p.retry" "$p.rejected"
+    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text" "$p.retry" "$p.rejected" "$p.dest"
     for r in "$RSTATE/$name.rejected.d"/*; do
       [[ -e "$r" ]] && hg "$d" merge-base --is-ancestor "${r##*/}" "$sha" 2>/dev/null && rm -f "$r"
     done
@@ -1064,11 +1123,11 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
     rm -f "$p.rejected" "$p.retry"
     [[ ! -s "$p.text" ]] || atomic "$p.rejected" "$sha $(sha256sum < "$p.text" | cut -c1-64)" || return 1
     atomic "$RSTATE/$name.rejected.d/$sha" "$line" || return 1
-    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text"
+    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text" "$p.dest"
     rlog "$name $b ${sha:0:9}: rejected -- $line"
     for r in "$RSTATE/$name.pr"/*.lease; do   # the same commit open on another branch is rejected with it
       [[ -f "$r" ]] && read -r lsha _ < "$r" && [[ "$lsha" == "$sha" ]] || continue
-      rm -f "$r" "${r%.lease}.request" "${r%.lease}.stuck"
+      rm -f "$r" "${r%.lease}.request" "${r%.lease}.stuck" "${r%.lease}.dest"
       [[ "$(cat "${r%.lease}.send" 2>/dev/null)" != "$sha" ]] || rm -f "${r%.lease}.send" "${r%.lease}.text"
       rlog "$name ${r##*/} ${sha:0:9}: review closed -- the same commit was rejected on $b"
     done
