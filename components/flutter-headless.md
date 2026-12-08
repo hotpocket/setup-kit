@@ -58,10 +58,4 @@ build JVM to be 17. Tools 22 retain the licenses interface used by Flutter
 Test: `bash tests/test-flutter-headless.sh`. A real headless build remains a
 VM acceptance check; provisioning is never run on Beast by this slice.
 
-Offline first-launch calibration: `python3 tests/flutter-release-calibration.py --help`.
-Supply the official release archive and an already verified pinned engine cache.
-It uses fresh HOME directories and bubblewrap network isolation, then proves the
-old Git bootstrap still reaches a private loopback registry. It never provisions
-the host or uses its Pub cache.
-
 2026-11-09: Raised Flutter to 3.47.7 stable to match raise-the-bar CI; reverified all 25 cache pins with `tests/flutter-cache-calibration.py`.

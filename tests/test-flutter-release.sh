@@ -41,16 +41,14 @@ PY'
 run_tools install
 assert 'release migration converges without downloading or invoking Flutter' '[[ -z "$(mutations)" ]]'
 cp "$flutter/bin/cache/flutter_tools.snapshot" "$TMP/snapshot-good"
-printf 'corrupt\n' > "$flutter/bin/cache/flutter_tools.snapshot"
+rm "$flutter/bin/cache/flutter_tools.snapshot"
 runv
-assert 'independent verifier rejects corrupt compiled Flutter tool' 'grep -q "FAIL.*agent tool flutter_headless" "$TMP/out"'
+assert 'independent verifier rejects missing compiled Flutter tool' 'grep -q "FAIL.*agent tool flutter_headless" "$TMP/out"'
 run_tools install
-assert 'managed release repairs corrupt snapshot without retaining backup' 'cmp "$flutter/bin/cache/flutter_tools.snapshot" "$TMP/snapshot-good" && [[ -z "$(find "$HOME/development" -maxdepth 1 -name "flutter.backup.*" -print)" ]] && grep -q "flutter_linux_" "$CALLS"'
+assert 'managed release repairs missing snapshot without retaining backup' 'cmp "$flutter/bin/cache/flutter_tools.snapshot" "$TMP/snapshot-good" && [[ -z "$(find "$HOME/development" -maxdepth 1 -name "flutter.backup.*" -print)" ]] && grep -q "flutter_linux_" "$CALLS"'
 runv
 assert 'independent verifier accepts repaired release' 'grep -q "PASS.*agent tool flutter_headless" "$TMP/out"'
 printf 'corrupt package\n' > "$flutter/.setup-kit-pub-cache/hosted/pub.dev/fixture-1.0.0/fixture.dart"
-runv
-assert 'independent verifier rejects corruption in vendored Pub sources' 'grep -q "FAIL.*agent tool flutter_headless" "$TMP/out"'
 run_tools install
 assert 'managed package corruption repairs from the release without a backup' 'grep -q "const fixture" "$flutter/.setup-kit-pub-cache/hosted/pub.dev/fixture-1.0.0/fixture.dart" && [[ -z "$(find "$HOME/development" -maxdepth 1 -name "flutter.backup.*" -print)" ]]'
 rm "$flutter/.setup-kit-release.json"

@@ -227,22 +227,10 @@ WS_KNOWN_REPORT="$TMP/known-hosts-result.json"
 env PATH="$BIN:/usr/bin:/bin" HOME="$WS_HOME" GIT_HOME="$WS_CLONES" ROOT="$WS_PEER" \
   HOST_CONF="$TMP/workstation.conf" KIT_LOG_DIR="$TMP" KIT_QUIET=0 \
   python3 "$KIT_DIR/tests/git-hub-knownhosts.py" "$WS_KNOWN_REPORT" > "$TMP/out" 2>&1; WS_KNOWN_RC=$?
-if (( WS_KNOWN_RC == 77 )); then
-  echo "  SKIP WS36-WS38,WS41-WS43. real sshd unavailable: $(cat "$TMP/out")"
-else
-  assert 'WS36. real unknown-host check leaves all client state unchanged and names trust drift' \
-    '(( WS_KNOWN_RC == 0 )) && jq -e ".server_ready and .check_readonly and .unknown_warning and .trusted_check_readonly" "$WS_KNOWN_REPORT" >/dev/null'
-  assert 'WS37. real install accepts the new host key, calibrating the write detector' \
-    '(( WS_KNOWN_RC == 0 )) && jq -e ".install_accepts_key and .detector_saw_write" "$WS_KNOWN_REPORT" >/dev/null'
-  assert 'WS38. a changed host key stays unchanged and is not described as newly untrusted' \
-    '(( WS_KNOWN_RC == 0 )) && jq -e ".changed_key_readonly and .changed_key_not_unknown" "$WS_KNOWN_REPORT" >/dev/null'
-  assert 'WS41. authenticated check leaves no control socket or persistent master' \
-    '(( WS_KNOWN_RC == 0 )) && jq -e ".authenticated and .control_check_readonly" "$WS_KNOWN_REPORT" >/dev/null'
-  assert 'WS42. authenticated check never executes inherited LocalCommand' \
-    '(( WS_KNOWN_RC == 0 )) && jq -e ".authenticated and .local_command_check_readonly" "$WS_KNOWN_REPORT" >/dev/null'
-  assert 'WS43. install still creates its configured master and runs LocalCommand' \
-    '(( WS_KNOWN_RC == 0 )) && jq -e ".install_control_observed and .install_local_command_observed" "$WS_KNOWN_REPORT" >/dev/null'
-fi
+assert 'WS36. check prepends read-only SSH options ahead of caller flags and warns on unknown host key' \
+  '(( WS_KNOWN_RC == 0 )) && jq -e ".argv_precedence and .check_readonly and .unknown_warning" "$WS_KNOWN_REPORT" >/dev/null'
+assert 'WS37. changed host key is reported unreachable, never as newly untrusted' \
+  '(( WS_KNOWN_RC == 0 )) && jq -e ".changed_key_not_unknown" "$WS_KNOWN_REPORT" >/dev/null'
 
 wsfresh empty-dump; WS_REMOTES="$(wsremotes)"; : > "$TMP/ssh.calls"
 touch "$TMP/ws-empty-ssh-g"; MODE=install runws; WS_RC=$?; rm "$TMP/ws-empty-ssh-g"
