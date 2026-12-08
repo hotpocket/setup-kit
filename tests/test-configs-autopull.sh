@@ -125,6 +125,28 @@ assert 'a wrong origin URL is never printed (it can hold a password)' '(( rc == 
 fresh; mkdir "$C/sub"; "$RUN" "$C/sub" origin git-hub:.configs.git refs/released/master > "$TMP/out" 2>&1; rc=$?
 assert 'a subdirectory, not the checkout root: refused' '(( rc == 1 )) && grep -q "not its root" "$TMP/out" && ! at HEAD'
 
+# ---- the generated roster follows the checked-out Models table (the checkout's own rules-lint --write-roster)
+RJ="$HOME/.config/agent-roster.json"
+fresh; mkdir -p "$W/bin"; cat > "$W/bin/rules-lint" <<'PY'
+import os, pathlib, sys
+assert sys.argv[1:] == ['--write-roster']
+if os.path.exists(os.environ['TMP'] + '/roster-fail'): print('rules-lint: failed to write roster', file=sys.stderr); sys.exit(1)
+t = pathlib.Path.home() / '.config' / 'agent-roster.json'; want = open('rules.md').read()
+if t.exists() and t.read_text() == want: sys.exit(0)
+t.parent.mkdir(parents=True, exist_ok=True); t.write_text(want); print('Wrote ~/.config/agent-roster.json')
+PY
+commit "$W" models rules.md; push; release; rm -f "$RJ"; pull
+assert 'a release that changes the Models table: pulled, roster rebuilt from it' '(( rc == 0 )) && at HEAD && [[ "$(cat "$RJ")" == models ]] && grep -q "rebuilt ~/.config/agent-roster.json" "$TMP/out"'
+pull
+assert 'up to date, roster current: nothing written, no line' '(( rc == 0 )) && grep -q "up to date" "$TMP/out" && ! grep -q rebuilt "$TMP/out"'
+echo old > "$RJ"; pull
+assert 'up to date, roster stale (a run killed after the merge): rebuilt' '(( rc == 0 )) && [[ "$(cat "$RJ")" == models ]] && grep -q rebuilt "$TMP/out"'
+touch "$TMP/roster-fail"; commit "$W" models2 rules.md; push; release; pull
+assert 'roster write fails: the pull stands, the unit fails and says why' '(( rc == 1 )) && at HEAD && grep -q "ROSTER NOT REBUILT: rules-lint: failed to write roster" "$TMP/out" && [[ "$(cat "$RJ")" == models ]]'
+rm -f "$TMP/roster-fail"; pull
+assert 'next run: roster rebuilt' '(( rc == 0 )) && [[ "$(cat "$RJ")" == models2 ]] && grep -q rebuilt "$TMP/out"'
+rm -f "$RJ"
+
 # ---- kill -9 mid-unit: a git that does part of the merge, then SIGKILLs the
 # whole run. The durable record lets the next run finish exactly that update.
 mkdir -p "$TMP/kill1" "$TMP/kill2"; real_git=$(command -v git)

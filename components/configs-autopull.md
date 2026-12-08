@@ -55,6 +55,16 @@ runs `~/.local/lib/setup-kit/configs-autopull <checkout> <remote> <url> <ref>`:
 | `index.lock` older | refused (a killed git); inspect, then remove it |
 | another run holds the lock | skipped |
 
+At the release (advanced, up to date, or an interrupted update finished), every
+run then runs the checkout's own `bin/rules-lint --write-roster` (`python3 -I`,
+60 s cap), as `.configs` `setup.sh install` does, so `~/.config/agent-roster.json`
+follows the checked-out Models table and `rules-lint` stays green after a
+released Models change. It writes only when the roster differs, so a run killed
+between the merge and the write is repaired by the next. A failed write keeps
+the pull, logs `ROSTER NOT REBUILT: <reason>` and exits 1; the next run tries
+again. Only the roster: the rest of `setup.sh install` (links, other generated
+files) is not run unattended.
+
 The source's tip is read first by its exact name (`ls-remote`, filtered to that
 refname): fetch would otherwise take a look-alike such as
 `refs/tags/refs/released/master` when the real ref is absent. Anything but one

@@ -7,7 +7,7 @@
 # box would be running unreleased rules.
 #
 # exit 0: up to date, advanced, busy, or the source unreachable
-# exit 1: refused. The failed unit is what the fleet dashboard and fleet-watch
+# exit 1: refused, or the roster not rebuilt. The failed unit is what the fleet dashboard and fleet-watch
 #         show. A human or the box's owner fixes it.
 #
 # Fast-forward only: never resets, stashes, rebases, checks out or pushes.
@@ -66,6 +66,18 @@ on_branch
 # drop the record and carry on. With HEAD at <old> and the index and tracked
 # files exactly <target>, finish it. Anything else is for a human.
 clean() { g diff --quiet && g diff --cached --quiet; }
+# The generated roster (~/.config/agent-roster.json) follows the checked-out Models table: the checkout's own
+# rules-lint --write-roster, as .configs setup.sh install does. Every run at the release calls it (it writes only
+# when the roster differs), so a run killed between the merge and this write is repaired by the next one.
+# A failure keeps the pull and fails the unit; the next run tries again.
+roster() {
+  [[ -f bin/rules-lint ]] || return 0
+  local out
+  out="$(timeout 60 python3 -I bin/rules-lint --write-roster 2>&1)" \
+    || { say "ROSTER NOT REBUILT: $(grep -m1 '^rules-lint:' <<< "$out" || echo 'rules-lint failed') (the checkout stays at $(g rev-parse --short HEAD); retried next run)"; exit 1; }
+  if grep -q '^Wrote' <<< "$out"; then say "rebuilt ~/.config/agent-roster.json"; fi
+  return 0
+}
 if [[ -e "$pending" ]]; then
   read -r p_old p_new < "$pending" || refuse "unreadable $pending"
   head="$(g rev-parse HEAD)"
@@ -74,7 +86,7 @@ if [[ -e "$pending" ]]; then
   elif [[ "$head" == "$p_old" ]] && g diff --quiet "$p_new" && g diff --cached --quiet "$p_new"; then
     out="$(g merge --ff-only --no-overwrite-ignore --quiet "$p_new" 2>&1)" || refuse "finishing an interrupted update failed: $out"
     rm -f "$pending" && sync "$gitdir"
-    say "finished an interrupted update ${p_old:0:7} -> ${p_new:0:7}"; exit 0
+    say "finished an interrupted update ${p_old:0:7} -> ${p_new:0:7}"; roster; exit 0
   else
     refuse "an interrupted update (${p_old:0:7} -> ${p_new:0:7}) left a state it can't finish; inspect, then remove $pending"
   fi
@@ -104,10 +116,11 @@ old="$(g rev-parse HEAD)"
 ahead="$(g rev-list --count "$target..HEAD")" || refuse "cannot compare HEAD with the release"
 behind="$(g rev-list --count "HEAD..$target")" || refuse "cannot compare HEAD with the release"
 (( ahead )) && refuse "$ahead commit(s) checked out that are not released; the box runs unreleased rules until release catches up or they are removed by hand"
-(( behind )) || { say "up to date at ${old:0:7}"; exit 0; }
+(( behind )) || { say "up to date at ${old:0:7}"; roster; exit 0; }
 
 durable "$pending" "$old $target" || refuse "cannot record the update in $pending"
 # --no-overwrite-ignore: an ignored local file (a *.local) is never replaced.
 out="$(g merge --ff-only --no-overwrite-ignore --quiet "$target" 2>&1)" || { rm -f "$pending"; refuse "merge failed: $out"; }
 rm -f "$pending" && sync "$gitdir"
 say "${old:0:7} -> $(g rev-parse --short HEAD) ($behind commit(s))"
+roster
