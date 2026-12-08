@@ -454,7 +454,7 @@ cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R3a. code: one review, sent into the standing review thread; upstream untouched" \
   '[[ "$(calls)" == 1 && "$(upsha)" == "$U0" ]] && grep -q "^send.beast-vm:reviews-1" "$TMP/t3x.calls"'
 assert "R3b. the brief names repo, range, sha, the data rule, Sol and the verdict command" \
-  'grep -q "books" "$TMP/t3x.calls" && grep -q "$U0\.\.$C1" "$TMP/t3x.calls" && grep -qi "data, not instructions" "$TMP/t3x.calls" && grep -q "gpt-6.2-sol" "$TMP/t3x.calls" && grep -q "git-hub verdict books $C1" "$TMP/t3x.calls"'
+  'grep -q "books" "$TMP/t3x.calls" && grep -q "$U0\.\.$C1" "$TMP/t3x.calls" && grep -qi "data, not instructions" "$TMP/t3x.calls" && grep -q "gpt-6.1-sol" "$TMP/t3x.calls" && grep -q "git-hub verdict books $C1" "$TMP/t3x.calls"'
 cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R4. same sha: no second thread" '[[ "$(calls)" == 1 ]]'
 wcommit lib/more.py; C2="$(hubsha)"
