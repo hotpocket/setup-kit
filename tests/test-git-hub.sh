@@ -454,7 +454,7 @@ cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R3a. code: one review, sent into the standing review thread; upstream untouched" \
   '[[ "$(calls)" == 1 && "$(upsha)" == "$U0" ]] && grep -q "^send.beast-vm:reviews-1" "$TMP/t3x.calls"'
 assert "R3b. the brief names repo, range, sha, the data rule, Sol and the verdict command" \
-  'grep -q "books" "$TMP/t3x.calls" && grep -q "${U0:0:9}\.\.${C1:0:9}" "$TMP/t3x.calls" && grep -qi "data, not instructions" "$TMP/t3x.calls" && grep -q "gpt-6.2-sol" "$TMP/t3x.calls" && grep -q "git-hub verdict books $C1" "$TMP/t3x.calls"'
+  'grep -q "books" "$TMP/t3x.calls" && grep -q "$U0\.\.$C1" "$TMP/t3x.calls" && grep -qi "data, not instructions" "$TMP/t3x.calls" && grep -q "gpt-6.2-sol" "$TMP/t3x.calls" && grep -q "git-hub verdict books $C1" "$TMP/t3x.calls"'
 cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
 assert "R4. same sha: no second thread" '[[ "$(calls)" == 1 ]]'
 wcommit lib/more.py; C2="$(hubsha)"
@@ -464,7 +464,7 @@ cli verdict books "$C1" pass --sol=sol-test "books scripts/run.sh: tests green, 
 assert "R6a. pass forwards exactly the reviewed sha, not the newer head; lease cleared; one log line" \
   '[[ "$(upsha)" == "$C1" && ! -e "$LEASE" ]] && grep -q "books.*${C1:0:9}.*forwarded.*Sol clean" "$RLOG"'
 cli release; cp "$TMP/out" "$TMP/rel.$((++RN))"
-assert "R6b. the remainder gets its own review" '[[ "$(calls)" == 2 ]] && tail -1 "$TMP/t3x.calls" | grep -q "${C1:0:9}\.\.${C2:0:9}"'
+assert "R6b. the remainder gets its own review" '[[ "$(calls)" == 2 ]] && tail -1 "$TMP/t3x.calls" | grep -q "$C1\.\.$C2"'
 assert "RP1. release publishes refs/released/main = GitHub's main (what is released)" \
   '[[ "$(git --git-dir="$ROOT/books.git" rev-parse -q --verify refs/released/main)" == "$(upsha)" ]] && grep -q "books main released ref .* -> ${C1:0:9}" "$RLOG"'
 git -C "$W/books" push -q "$ROOT/books.git" "$C2:refs/released/main" >/dev/null 2>&1; rp=$?
@@ -752,6 +752,19 @@ echo 'git_hub_rules_lobby=beast-vm:lobby-1' >> "$TMP/role/hub.conf"
 RA="$(rcommit rules/y/SKILL.md "$APPROVED")"; rcommit rules/y/run.sh "$APPROVED" >/dev/null; rpush; cli release; CN="$(hubsha)"
 assert "R38b. approved rule commit: paragraph names its sha, the .md file and the lobby, calls the trailer a claim to check with t3_thread_read, never prints its value or a non-.md file" \
   'B="$(tail -1 "$TMP/t3x.calls")"; grep -q "Approval claimed" <<<"$B" && grep -q "${RA:0:9}" <<<"$B" && grep -q "rules/y/SKILL.md" <<<"$B" && grep -q "t3x send beast-vm:lobby-1" <<<"$B" && grep -q "never a fact" <<<"$B" && grep -q "t3_thread_read" <<<"$B" && grep -qF "opens with \"[From\" or \"Message from\"" <<<"$B" && grep -q "tell Fable" <<<"$B" && grep -q "thread link and message id" <<<"$B" && ! grep -q "link-from-the-worker" <<<"$B" && ! grep -q "rules/y/run.sh" <<<"$B"'
+# R38b2: every commit the brief names resolves to itself even when a hub pusher plants a tag and a branch named
+# like it at another commit (git takes a ref before a short id). Display-only text (the deploy's SSO reason) is skipped.
+shadowed=""; HB="$ROOT/books.git"; OTHER="$(git --git-dir="$HB" rev-list --max-parents=0 main | tail -1)"
+for tok in $(tail -1 "$TMP/t3x.calls" | sed 's/--for \\"[^"]*"//g; s/--for "[^"]*"//g' | grep -oE '\b[0-9a-f]{7,40}\b' | sort -u); do
+  want="$(git --git-dir="$HB" rev-parse -q --verify "$tok^{commit}")" || continue
+  o="$OTHER"; [[ "$want" == "$o" ]] && o="$(git --git-dir="$HB" rev-parse main)"
+  git --git-dir="$HB" update-ref "refs/tags/$tok" "$o" && git --git-dir="$HB" update-ref "refs/heads/$tok" "$o" || shadowed+=" plant-failed:$tok"
+  [[ "$(git --git-dir="$HB" rev-parse -q --verify "$tok^{commit}")" == "$want" ]] || shadowed+=" $tok"
+  [[ "$(git --git-dir="$HB" show-ref --hash "refs/tags/$tok")" == "$o" ]] || shadowed+=" not-planted:$tok"
+  git --git-dir="$HB" update-ref -d "refs/tags/$tok"; git --git-dir="$HB" update-ref -d "refs/heads/$tok"
+done
+assert "R38b2. every commit id in the brief (title, gate, REVIEW.md, approved commits) is the full id: a planted tag or branch named like it never wins" \
+  '[[ -z "$shadowed" ]] && tail -1 "$TMP/t3x.calls" | grep -qE "Release review: books main [0-9a-f]{40}\.\.$CN, .* as defined at [0-9a-f]{40} \("  && tail -1 "$TMP/t3x.calls" | grep -qF "git checkout --detach $CN^{commit}" && tail -1 "$TMP/t3x.calls" | grep -qE "Approval claimed: commit\(s\) ([0-9a-f]{40} )*$RA[ ]([0-9a-f]{40} )*carry"'
 cli verdict books "$CN" pass --sol=task-44 "clean"
 rcommit rules/z/SKILL.md "$APPROVED" >/dev/null; rcommit rules/z/SKILL.md "unapproved edit" >/dev/null; rcommit rules/w/SKILL.md "$APPROVED" >/dev/null; rpush
 cli release; CN="$(hubsha)"

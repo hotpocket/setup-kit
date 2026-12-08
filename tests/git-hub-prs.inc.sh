@@ -183,7 +183,7 @@ assert 'PR33. a pass on a tip the branch has since moved past is refused before 
   '(( rc == 2 )) && grep -q "no longer the tip" "$TMP/out" && [[ -z "$(up_tip feature/t)" ]]'
 psend feature/t
 assert 'PR34. the brief runs the gate from GitHub'"'"'s develop, not from the range base' \
-  'grep -q "gate as defined at ${devtip:0:9}" "$PRS/deck.pr/feature@t.request" && grep -q "${devtip:0:9} is the hub'"'"'s develop, on GitHub'"'"'s" "$PRS/deck.pr/feature@t.request"'
+  'grep -q "gate as defined at $devtip " "$PRS/deck.pr/feature@t.request" && grep -q "$devtip is the hub'"'"'s develop, on GitHub'"'"'s" "$PRS/deck.pr/feature@t.request"'
 read -r l1 _ l3 l4 _ < "$PRS/deck.pr/feature@t.lease"; echo "$l1 1 $l3 $l4 2" > "$PRS/deck.pr/feature@t.lease"; pcli release
 pgate "verdict deck $t2 pass --branch=feature/t --sol=task-8 --ok=t/m 'late yes'"; rc=$?
 assert 'PR35. a review stuck after two windows keeps its request, and a late yes still passes it' \
