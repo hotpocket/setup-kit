@@ -847,6 +847,7 @@ release_prune() {  # release_prune <name> <bare> <head> <hubsha>: branches alrea
 # through the gate. The range is everything GitHub lacks: base is the GitHub branch tip it extends with the fewest new
 # commits. A pass forwards exactly that sha to the same branch (fast-forward or create, never forced). State per
 # branch in $RSTATE/<name>.pr/<branch with / as @>.{request,lease,stuck}; rejects share <name>.rejected.d.
+# A scan repo's reject also leaves <key>.rejected (<sha> <text digest>): send lifts that reject only for a new text.
 release_prs() {  # release_prs <name>; under the release lock
   local name="$1" globs d up head out t ref b h key u base best n now lsha lexp lsent ltries tries issued why p f
   globs="$(pr_globs "$name")"; [[ -n "$globs" ]] || return 0
@@ -965,8 +966,17 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }   # under the lock
   [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] \
     || { echo "git-hub send: the hub's $b is not $sha -- push it to the hub first" >&2; return 2; }
-  [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] \
-    || { echo "git-hub send: ${sha:0:9} was rejected; push a new commit to $b and send that" >&2; return 2; }   # release would drop the ask
+  if [[ -e "$RSTATE/$name.rejected.d/$sha" ]]; then   # release would drop the ask: refuse it here
+    # A scan repo's reject holds the pair (commit, PR text) (RTB lobby, 2026-12-08, on Brandon's "we shouldn't have
+    # machinery that blocks us from being productive"): new text for this branch gets a fresh scan of the whole diff.
+    local rs="" rd=""; read -r rs rd < "$p.rejected" 2>/dev/null
+    if [[ -n "$text" && "$rs" == "$sha" && "$rd" =~ ^[0-9a-f]{64}$ && "$rd" != "$(printf '%s\n' "$text" | sha256sum | cut -c1-64)" ]]; then
+      rm -f "$RSTATE/$name.rejected.d/$sha" "$p.rejected" || return 1
+      rlog "$name $b ${sha:0:9}: reject lifted -- sent again with a new PR text, for a new scan" || return 1
+    else
+      echo "git-hub send: ${sha:0:9} was rejected$([[ -n "$text" ]] && echo " with this PR text"); $([[ -n "$(scan_seat "$name")" ]] && echo "send it with a corrected PR text, or ")push a new commit to $b and send that" >&2; return 2
+    fi
+  fi
   if [[ -n "$text" && "$(cat "$p.text" 2>/dev/null)" != "$text" ]]; then
     rm -f "$p.request" "$p.lease" "$p.stuck"   # the open request shows the old text: a new scan reads the new one
     atomic "$p.text" "$text" || return 1
@@ -1026,6 +1036,8 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
     done
   else
     atomic "$RSTATE/$name.rejected.d/$sha" "$line" || return 1
+    rm -f "$p.rejected"   # the (commit, text) pair this reject holds: send lifts it only for a new text
+    [[ ! -s "$p.text" ]] || atomic "$p.rejected" "$sha $(sha256sum < "$p.text" | cut -c1-64)" || return 1
     rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text"
     rlog "$name $b ${sha:0:9}: rejected -- $line"
     for r in "$RSTATE/$name.pr"/*.lease; do   # the same commit open on another branch is rejected with it
