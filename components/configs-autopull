@@ -41,6 +41,11 @@ fetch() { GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o Connect
 exact_tip() { local out; out="$(GIT_TERMINAL_PROMPT=0 GIT_SSH_COMMAND="ssh -o BatchMode=yes -o ConnectTimeout=10" \
   timeout 120 git "${SAFE[@]}" ls-remote "$src" "$src_ref" 2>/dev/null)" || return 1
   awk -v r="$src_ref" '$2 == r {print $1}' <<< "$out"; }
+# Our own refs by their exact name too: rev-parse falls through to refs/tags/<name> when the ref is gone (a power
+# cut can leave it empty: core.fsync=committed does not sync refs), and any hub pusher can publish such a tag
+# (Fable, 2026-12-08: the second hit of the class above). The sha, 40 hex, and a commit; else nothing.
+exact_ref() { local h; h="$(g show-ref --verify --hash "$1" 2>/dev/null)" && [[ "$h" =~ ^[0-9a-f]{40}$ ]] \
+  && [[ "$(g cat-file -t "$h" 2>/dev/null)" == commit ]] && echo "$h"; }
 
 (( $# == 4 )) || { echo "usage: configs-autopull <checkout> <remote> <url> <ref>" >&2; exit 2; }
 repo="$1" src="$2" src_url="$3" src_ref="$4"
@@ -102,21 +107,21 @@ if ! clean; then
 fi
 
 if ! tip="$(exact_tip)" || ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || ! fetch "$src" "+$src_ref:$LANDED" \
-   || [[ "$(g rev-parse --verify --quiet "$LANDED^{commit}")" != "$tip" ]] || ! g update-ref "$REL" "$tip"; then
+   || [[ "$(exact_ref "$LANDED")" != "$tip" ]] || ! g update-ref "$REL" "$tip"; then
   # Git truncates FETCH_HEAD even on a failed fetch, so keep our own stamp.
   [[ -n "$(find "$gitdir/configs-autopull.fetched" -mmin -$((SOURCE_SILENT_HOURS * 60)) 2>/dev/null)" ]] \
     || refuse "no good fetch of the release source in ${SOURCE_SILENT_HOURS}h"
   # Quiet only if what is checked out is inside the last release fetched.
-  g merge-base --is-ancestor HEAD "$REL" 2>/dev/null \
+  rel="$(exact_ref "$REL")" && g merge-base --is-ancestor HEAD "$rel" 2>/dev/null \
     || refuse "release source unreachable, and HEAD is not in the last release fetched"
   # At the last verified release: the roster still follows it (a failed write stays a failed unit offline).
-  [[ "$(g rev-parse HEAD)" == "$(g rev-parse --verify --quiet "$REL^{commit}")" ]] && roster
+  [[ "$(g rev-parse HEAD)" == "$rel" ]] && roster
   say "release source unreachable; skipped, retrying next run"; exit 0
 fi
 touch "$gitdir/configs-autopull.fetched"
 
 on_branch   # again: it could have changed during the fetch
-target="$(g rev-parse --verify --quiet "$REL^{commit}")" || refuse "no released commit after fetch"
+target="$(exact_ref "$REL")" || refuse "no released commit after fetch"
 old="$(g rev-parse HEAD)"
 ahead="$(g rev-list --count "$target..HEAD")" || refuse "cannot compare HEAD with the release"
 behind="$(g rev-list --count "HEAD..$target")" || refuse "cannot compare HEAD with the release"

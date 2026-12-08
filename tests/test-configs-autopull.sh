@@ -151,6 +151,9 @@ assert 'source unreachable, roster write fails: still a failed unit' '(( rc == 1
 rm -f "$TMP/roster-fail"; pull
 assert 'source unreachable, at the last verified release: roster rebuilt, skipped' '(( rc == 0 )) && [[ "$(cat "$RJ")" == models2 ]] && grep -q "unreachable; skipped" "$TMP/out"'
 rm -f "$RJ"
+fresh; with_lint models; pull; rm -f "$RJ"; git -C "$C" update-ref -d refs/configs-autopull/released
+git -C "$C" tag refs/configs-autopull/released HEAD; route "$TMP/gone.git"; pull
+assert 'private release ref gone, a same-named tag present, source unreachable: refused, no roster write' '(( rc == 1 )) && grep -q "REFUSED: release source unreachable, and HEAD is not in the last release" "$TMP/out" && [[ ! -e "$RJ" ]]'
 
 # ---- kill -9 mid-unit: a git that does part of the merge, then SIGKILLs the
 # whole run. The durable record lets the next run finish exactly that update.
