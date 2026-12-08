@@ -259,7 +259,10 @@ assert 'CO55. a GitHub error is one line that never echoes the payload text' \
   '(( CRC == 1 )) && [[ "$(wc -l < "$CT/stderr")" == 1 ]] && grep -q "GitHub 422" "$CT/stderr" && ! grep -q "Echo this title" "$CT/stderr"'
 cg issue-open '{"title":"Refuse this","body":"b","ok":"'$OK'"}'
 assert 'CO70. a 4xx prints the permission and SSO reply headers, one line, no other header' \
-  '(( CRC == 1 )) && [[ "$(wc -l < "$CT/stderr")" == 1 ]] && grep -qF "GitHub 403 on POST: Resource not accessible by personal access token [x-accepted-github-permissions: issues=write] [x-github-sso: partial-results; organizations=1]" "$CT/stderr" && ! grep -q "never-shown" "$CT/stderr"'
+  '(( CRC == 1 )) && [[ "$(wc -l < "$CT/stderr")" == 1 ]] && grep -qF "GitHub 403 on POST [x-accepted-github-permissions: issues=write] [x-github-sso: partial-results; organizations=1]: Resource not accessible by personal access token" "$CT/stderr" && ! grep -q "never-shown" "$CT/stderr"'
+cg issue-open '{"title":"Reflect this","body":"b","ok":"'$OK'"}'
+assert 'CO71. a reply header echoing the token: scrubbed before the clip, and a long message never crowds out the reasons' \
+  '(( CRC == 1 )) && ! grep -qF "${CTOKEN:0:10}" "$CT/stderr" && grep -qF "[x-github-sso: required]" "$CT/stderr"'
 sed -i 's/^git_hub_text_deny=.*/git_hub_text_deny=/' "$CT/host.conf"
 cg comment '{"number":7,"body":"x","ok":"'$OK'"}'
 sed -i 's/^git_hub_text_deny=.*/git_hub_text_deny="claude, t3 code"/' "$CT/host.conf"

@@ -62,9 +62,15 @@ class Refused(Exception):
     pass
 
 
-def die(msg, code):
+def scrub(msg):
+    """Every secret out of msg; call before any clipping, so a cut can never leave part of one."""
     for s in SCRUB:
         msg = msg.replace(s, '[...]')
+    return msg
+
+
+def die(msg, code):
+    msg = scrub(msg)
     msg = ''.join(c if ' ' <= c <= '~' else ' ' for c in msg)[:400]
     print('git-hub courier: ' + msg, file=sys.stderr)
     sys.exit(code)
@@ -228,7 +234,7 @@ class Api:
         except urllib.error.HTTPError as e:
             if 300 <= e.code < 400:
                 die(f'{method} answered with a redirect ({e.code}); not followed', 1)
-            die(f'GitHub {e.code} on {method}: {github_message(e)}{why_headers(e)}', 1)
+            die(f'GitHub {e.code} on {method}{why_headers(e)}: {github_message(e)}', 1)   # the reasons first: a long message is what the cap cuts
         except TimeoutError:
             die(f'GitHub did not answer {method} within {DEADLINE} s', 1)
         except (urllib.error.URLError, OSError):
@@ -266,7 +272,7 @@ def github_message(e):
         return 'no message'
     parts = [str(j.get('message', ''))]
     parts += [str(x.get('message', '')) for x in j.get('errors') or [] if isinstance(x, dict)]
-    return '; '.join(p for p in parts if p)[:300] or 'no message'
+    return scrub('; '.join(p for p in parts if p))[:300] or 'no message'
 
 
 def why_headers(e):
@@ -278,7 +284,7 @@ def why_headers(e):
     for h in ('x-accepted-github-permissions', 'x-github-sso'):
         v = e.headers.get(h)
         if v is not None:
-            out += f' [{h}: {re.sub(r"[^ -~]", "?", str(v))[:200]}]'
+            out += f' [{h}: {re.sub(r"[^ -~]", "?", scrub(str(v)))[:150]}]'
     return out
 
 
