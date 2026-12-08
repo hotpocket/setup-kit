@@ -124,9 +124,16 @@ cat > "$TMP/bin/sysctl" <<'SH'
 echo "sysctl $*" >> "$CALLS"
 case "$*" in
   *vm.swappiness*) echo 10 ;; *vm.page-cluster*) echo 0 ;;
-  *fs.inotify.max_user_watches*) cat "$STATE/watches" 2>/dev/null || echo 8192 ;;
-  *fs.inotify.max_user_instances*) cat "$STATE/instances" 2>/dev/null || echo 128 ;;
-  --system|*-p*) echo 524288 > "$STATE/watches"; echo 512 > "$STATE/instances" ;;
+  *fs.inotify.max_user_watches*) [[ -e "$STATE/fail-sysctl-read" ]] && exit 1; cat "$STATE/watches" 2>/dev/null || echo 8192 ;;
+  *fs.inotify.max_user_instances*) [[ -e "$STATE/fail-sysctl-read" ]] && exit 1; cat "$STATE/instances" 2>/dev/null || echo 128 ;;
+  *-p*)
+    f="${*: -1}"
+    [[ -r "$f" ]] || exit 1
+    w=$(awk -F= '/^[[:space:]]*fs\.inotify\.max_user_watches[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' "$f" | tail -1)
+    i=$(awk -F= '/^[[:space:]]*fs\.inotify\.max_user_instances[[:space:]]*=/{gsub(/[[:space:]]/,"",$2); print $2}' "$f" | tail -1)
+    [[ -n "$w" ]] && echo "$w" > "$STATE/watches"
+    [[ -n "$i" ]] && echo "$i" > "$STATE/instances"
+    exit 0 ;;
 esac
 SH
 cat > "$TMP/bin/findmnt" <<'SH'

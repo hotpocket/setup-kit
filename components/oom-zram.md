@@ -87,25 +87,30 @@ user@, app.slice or T3 a negative inherited adjustment. Upgrade old T3 versions
 without scopes: a drop-in cannot create those scopes. Use current T3 or
 `kit-heavy` for disposable heavy work.
 
-## Small-box extras (`component_resource_guards=auto`)
+## Inotify floors and small-box extras (`component_resource_guards=auto`)
 
-Auto applies below the rounded 16 GiB boundary; yes/no overrides. Concrete reasons: indexing
-large developer trees competes with agents for scarce RAM, VS Code/agents
-need enough watches, and a noisy daemon must not fill the single disk/RAM.
-`no` skips management; it does not undo previously applied limits or timers.
-Choose it before the first install to opt out; later rollback is deliberate.
+Inotify floors (`524288` watches / `1024` instances; keep higher live limits)
+apply on **all** boxes regardless of RAM class under `auto` or `yes`: VS Code,
+agents, and systemd `.path` units exhaust the 128-instance kernel default on
+large boxes too, and raising these ceilings does not preallocate kernel memory.
 
-- Journald: SystemMaxUse 512M, SystemKeepFree 1G, RuntimeMaxUse 64M; rate
+The remaining small-box caps apply only below the rounded 16 GiB boundary under
+`auto` (`yes` forces them on larger boxes): indexing large developer trees
+competes with agents for scarce RAM, and a noisy daemon must not fill the single
+disk/RAM. `no` skips all management in `components/resource-guards.sh`
+(including inotify floors); it does not undo previously applied limits or
+timers. Choose it before the first install to opt out; later rollback is
+deliberate.
+
+- Journald (small-box): SystemMaxUse 512M, SystemKeepFree 1G, RuntimeMaxUse 64M; rate
   interval 30s/burst 1000 (journald can scale burst with disk space). Restart
   journald after changed content; do not vacuum history. Arbitrary app logs
   and caches remain outside this cap.
-- Discover installed Tracker/LocalSearch services. Keep search installed:
+- Discover installed Tracker/LocalSearch services (small-box). Keep search installed:
   CPUQuota 25% of one CPU, CPU/IO weight 20, MemoryHigh 192M, MemoryMax 256M,
   OOM score +600, RestartSec 30s, three starts/300s. Resource bounds apply
   live; execution/restart settings apply next activation. Large files can
   fail to index at this cap.
-- Inotify floors: 524288 watches/512 instances; keep higher live limits.
-  These ceilings do not preallocate memory.
 - Doctor checks live disk headroom for `/` and `/tmp`; never deletes caches
   (they regrow, and hardlinks can overstate savings).
 - A user timer records available RAM, swap tiers and aggregate agent/browser

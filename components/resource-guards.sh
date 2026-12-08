@@ -1,13 +1,48 @@
 #!/bin/bash
-# Extra limits for a small control box. Reasons and source incidents are in
-# docs/reports/friend-box-memory-lessons.md; larger boxes opt in explicitly.
+# Inotify floors for all boxes and extra caps for small control boxes. Reasons
+# and source incidents are in docs/reports/friend-box-memory-lessons.md; larger
+# boxes opt into the small-box caps explicitly.
 source "$KIT_DIR/components/memory-common.sh"
-RESOURCE_POLICY=$(conf_get component_resource_guards auto)
+RESOURCE_CONF=$(conf_get component_resource_guards auto)
+if [[ "$RESOURCE_CONF" == no ]]; then
+  ok "resource guards: disabled (component_resource_guards=no)"
+  return 0
+fi
+if [[ "$RESOURCE_CONF" != auto && "$RESOURCE_CONF" != yes ]]; then
+  warn "resource guards: invalid component_resource_guards=$RESOURCE_CONF (expected auto|yes|no); skipping"
+  return 0
+fi
+# Watch/instance exhaustion breaks VS Code, agents, and systemd path units on
+# every box regardless of RAM. Raising the ceiling does not preallocate kernel
+# memory. Do not lower a host's larger limits.
+section "inotify floors ($MODE)"
+if LIVE_WATCHES=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null) \
+   && LIVE_INSTANCES=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null) \
+   && [[ "$LIVE_WATCHES" =~ ^[0-9]+$ && "$LIVE_INSTANCES" =~ ^[0-9]+$ ]]; then
+  WATCHES=$LIVE_WATCHES
+  INSTANCES=$LIVE_INSTANCES
+  (( WATCHES < 524288 )) && WATCHES=524288
+  (( INSTANCES < 1024 )) && INSTANCES=1024
+  INOTIFY_CONF="$MEM_ROOT/etc/sysctl.d/60-setup-kit-inotify.conf"
+  INOTIFY_WANT=$(printf 'fs.inotify.max_user_watches=%s\nfs.inotify.max_user_instances=%s' "$WATCHES" "$INSTANCES")
+  if memory_write "$INOTIFY_CONF" "$INOTIFY_WANT" root 'inotify watch/instance floors'; then
+    if (( MEM_CHANGED )) || (( LIVE_WATCHES < 524288 || LIVE_INSTANCES < 1024 )); then
+      if (( ! MEM_CHANGED )); then
+        warn "inotify live limits (${LIVE_WATCHES}/${LIVE_INSTANCES}) below floor (524288/1024)"
+      fi
+      do_or_say sudo sysctl -p "$INOTIFY_CONF"
+    fi
+  fi
+else
+  warn "inotify floors: cannot read live limits (${LIVE_WATCHES:-unreadable}/${LIVE_INSTANCES:-unreadable}); leaving sysctl unchanged"
+  (( INSTALL )) && miss "inotify floors: cannot read live limits"
+fi
+RESOURCE_POLICY="$RESOURCE_CONF"
 if [[ "$RESOURCE_POLICY" == auto ]]; then
   (( RAM_CLASS_MB < 16384 )) && RESOURCE_POLICY=yes || RESOURCE_POLICY=no
 fi
 if [[ "$RESOURCE_POLICY" != yes ]]; then
-  ok "resource guards: disabled (component_resource_guards=$RESOURCE_POLICY)"
+  ok "small-box resource guards: disabled (component_resource_guards=$RESOURCE_CONF, ${RAM_CLASS_MB} MiB RAM)"
   return 0
 fi
 section "small-box resource guards ($MODE)"
@@ -24,19 +59,6 @@ done
 memory_write "$MEM_ROOT/etc/systemd/journald.conf.d/60-setup-kit.conf" \
   $'[Journal]\nSystemMaxUse=512M\nSystemKeepFree=1G\nRuntimeMaxUse=64M\nRateLimitIntervalSec=30s\nRateLimitBurst=1000' root 'journal disk/RAM cap'
 if (( MEM_CHANGED )); then do_or_say sudo systemctl restart systemd-journald.service; fi
-# Watch exhaustion breaks VS Code/agent file watching. Raising the ceiling
-# does not preallocate kernel memory. Do not lower a host's larger limits.
-WATCHES=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null)
-INSTANCES=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null)
-[[ "$WATCHES" =~ ^[0-9]+$ ]] || WATCHES=0
-[[ "$INSTANCES" =~ ^[0-9]+$ ]] || INSTANCES=0
-(( WATCHES < 524288 )) && WATCHES=524288
-(( INSTANCES < 512 )) && INSTANCES=512
-INOTIFY_WANT=$(printf 'fs.inotify.max_user_watches=%s\nfs.inotify.max_user_instances=%s' "$WATCHES" "$INSTANCES")
-memory_write "$MEM_ROOT/etc/sysctl.d/60-setup-kit-inotify.conf" "$INOTIFY_WANT" root 'inotify watch/instance floors'
-if (( MEM_CHANGED )) || [[ "$(sysctl -n fs.inotify.max_user_watches)" -lt 524288 || "$(sysctl -n fs.inotify.max_user_instances)" -lt 512 ]]; then
-  do_or_say sudo sysctl -p "$MEM_ROOT/etc/sysctl.d/60-setup-kit-inotify.conf"
-fi
 # Keep GNOME search, but bound its unattended crawl of node_modules/builds.
 # Discover installed names (Ubuntu has used Tracker and LocalSearch).
 RESOURCE_USER_RELOAD=0

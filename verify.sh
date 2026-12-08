@@ -55,15 +55,15 @@ CONFIGS_ROLE="$(cv configs_role | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1
 CFG_DEF=yes; [[ "$(cv configs)" == no ]] && CFG_DEF=no
 dflt() { local v; v="$(cv "$1")"; echo "${v:-$CFG_DEF}"; }
 # Class: every verifier setting resolved differently from its installer.
-# Keep this reader independent, matching conf_get for these two AWS keys only:
-# last line, comment/trailing-space removal, outer quotes, then empty fallback.
-aws_config_value() {
+# Keep this reader independent, matching conf_get: last line, comment/trailing-
+# space removal, outer quotes, then empty fallback.
+conf_value() {
   local value
   value="$(sed -n "s/^$1=//p" "$CONF" 2>/dev/null | tail -1 \
     | sed 's/[[:space:]]*#.*//; s/[[:space:]]*$//; s/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
   printf '%s\n' "${value:-$2}"
 }
-AWS_CLI_WANT="$(aws_config_value component_aws_cli "$(aws_config_value group_dev_cloud yes)")"
+AWS_CLI_WANT="$(conf_value component_aws_cli "$(conf_value group_dev_cloud yes)")"
 
 echo "=== independent verify: $(hostname) — $(date -Iseconds) ==="
 [[ -f "$CONF" ]] || { echo "no $CONF — nothing to verify against"; exit 1; }
@@ -744,15 +744,22 @@ if [[ "$(cv component_oom_zram)" != no ]]; then
       && pass 't3code OOM continuation/shield' || failv 't3code OOM policy/shield missing'
   fi
 fi
-RES=$(cv component_resource_guards); RES=${RES:-auto}
+RES_CONF="$(conf_value component_resource_guards auto)"
+case "$RES_CONF" in
+  auto|yes)
+    W=$(sysctl -n fs.inotify.max_user_watches 2>/dev/null); I=$(sysctl -n fs.inotify.max_user_instances 2>/dev/null)
+    [[ "$W" =~ ^[0-9]+$ && "$I" =~ ^[0-9]+$ ]] && (( W >= 524288 && I >= 1024 )) \
+      && pass "inotify live watch/instance floors (${W}/${I})" \
+      || failv "inotify live watch/instance limits too low (${W:-?}/${I:-?}, want >=524288/1024)" ;;
+  no) ;;
+  *) failv "invalid component_resource_guards=$RES_CONF" ;;
+esac
+RES="$RES_CONF"
 [[ "$RES" == auto ]] && { (( RAM_CLASS_MB < 16384 )) && RES=yes || RES=no; }
 if [[ "$RES" == yes ]]; then
   grep -qx SystemMaxUse=512M "$VROOT/etc/systemd/journald.conf.d/60-setup-kit.conf" 2>/dev/null \
     && grep -qx RuntimeMaxUse=64M "$VROOT/etc/systemd/journald.conf.d/60-setup-kit.conf" 2>/dev/null \
     && pass 'journal disk/RAM cap' || failv 'journal disk/RAM cap missing'
-  W=$(sysctl -n fs.inotify.max_user_watches); I=$(sysctl -n fs.inotify.max_user_instances)
-  [[ "$W" =~ ^[0-9]+$ && "$I" =~ ^[0-9]+$ ]] && (( W >= 524288 && I >= 512 )) \
-    && pass 'inotify live watch/instance floors' || failv 'inotify live watch/instance limits too low'
   systemctl --user is-active --quiet setup-kit-memory.timer \
     && pass 'memory history timer active' || failv 'memory history timer inactive'
   while read -r unit _; do
