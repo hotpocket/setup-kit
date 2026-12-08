@@ -2,7 +2,7 @@
 # Keep $GIT_HOME/.configs at what is released (components/configs-autopull.md).
 # Sourced by phase 07 after hub client routing. Also runs alone, so a box can
 # install just this component without converging the rest of phase 07:
-#   components/configs-autopull.sh check|install
+#   bash components/configs-autopull.sh check|install
 if [[ "${BASH_SOURCE[0]}" == "$0" ]]; then
   SCRIPT_NAME="configs-autopull"
   source "$(dirname "$0")/../lib.sh"

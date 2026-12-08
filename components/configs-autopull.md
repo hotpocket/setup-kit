@@ -3,7 +3,7 @@
 **Status:** opt-in (`component_configs_autopull=yes` on a hub client). Code:
 `components/configs-autopull` (the run) and `components/configs-autopull.sh`
 (install/doctor; phase 07 sources it after hub client routing, and it runs
-alone as `components/configs-autopull.sh check|install`). Calibration:
+alone as `bash components/configs-autopull.sh check|install`). Calibration:
 `tests/test-configs-autopull.sh`; the hub side is in `tests/test-git-hub.sh`
 (H6c-H6h, RP1-RP5, RA1-RA5, RO8a).
 
