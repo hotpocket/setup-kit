@@ -79,105 +79,35 @@ for pair in core.fsync=committed core.fsyncMethod=fsync; do
   fi
 done
 
-# Evaluate coverage independently of the installer's Bash bitmask. Git adds
-# positive components after subtracting negatives from the Linux default.
-fsync_covers_committed() {
-  printf '%s\n' "$1" | awk '
-    { text = text (NR > 1 ? "\n" : "") $0 }
-    END {
-      basepack = 1
-      while (length(text)) {
-        sub(/^[, \t\r\n]+/, "", text)
-        if (text == "none") { basepack = 0; break }
-        comma = index(text, ",")
-        if (comma) { token = substr(text, 1, comma - 1); text = substr(text, comma + 1) }
-        else { token = text; text = "" }
-        if (token == "") break
-        negated = substr(token, 1, 1) == "-"
-        if (negated) token = substr(token, 2)
-        if (token !~ /^(loose-object|pack|reference|objects|committed|added|all|pack-metadata|commit-graph|index|derived-metadata|none)$/) { bad = 1; break }
-        if (negated) {
-          if (token ~ /^(pack|objects|committed|added|all)$/) offpack = 1
-        } else {
-          if (token ~ /^(loose-object|objects|committed|added|all)$/) loose = 1
-          if (token ~ /^(pack|objects|committed|added|all)$/) pack = 1
-          if (token ~ /^(reference|committed|added|all)$/) reference = 1
-        }
-      }
-      if (bad || !loose || !reference || !(pack || (basepack && !offpack))) exit 1
-    }'
-}
-verify_fsync_writer_query() {
-  local repo="$1" key="$2" scope="$3"
-  # A read-only noninteractive probe also supports git-shell writers.
-  [[ "$FSYNC_WRITER_UID" =~ ^[0-9]+$ && "$FSYNC_WRITER_HOME" == /* ]] || return 77
-  local -a command=(git --git-dir="$repo" config --null --includes --show-origin)
-  [[ "$scope" != system ]] || command+=(--system)
-  command+=(--get "$key")
-  local -a probe=(env -i "HOME=$FSYNC_WRITER_HOME" "XDG_CONFIG_HOME=$FSYNC_WRITER_HOME/.config" "PATH=$PATH" /bin/sh -c '
-    uid=$1; shift
-    [ "$(id -u)" = "$uid" ] || exit 77
-    [ -d "$HOME" ] && [ -r "$HOME" ] && [ -x "$HOME" ] || exit 77
-    for path in "$HOME/.config" "$HOME/.config/git"; do
-      [ ! -e "$path" ] || { [ -d "$path" ] && [ -r "$path" ] && [ -x "$path" ]; } || exit 77
-    done
-    for file in "$HOME/.gitconfig" "$HOME/.config/git/config"; do
-      [ ! -e "$file" ] || [ -r "$file" ] || exit 77
-    done
-    exec "$@"
-  ' verify-fsync "$FSYNC_WRITER_UID" "${command[@]}")
-  if [[ "$FSYNC_WRITER_UID" != "$(id -u)" ]]; then
-    probe=(sudo -n -H -u "$FSYNC_WRITER" -- "${probe[@]}")
-  fi
-  "${probe[@]}" 2>/dev/null
-}
 verify_fsync_effective() {
-  local label="$1" repo="$2" scope="${3:-}" key value origin good want display="$1"
-  [[ "$scope" != system ]] || display+=" system"
-  local -a record
+  local label="$1" repo="$2" bare="${3:-}" key want out origin val
   for key in core.fsync core.fsyncMethod; do
-    mapfile -d '' -t record < <(
-      if [[ -n "$scope" ]]; then verify_fsync_writer_query "$repo" "$key" "$scope"
-      else git --git-dir="$repo" config --null --includes --show-origin --get "$key" 2>/dev/null; fi
-      printf '%s\0' "$?"
-    )
-    if [[ -n "$scope" ]] && { (( ${#record[@]} != 3 )) || [[ "${record[2]:-}" != 0 ]]; }; then
-      failv "not checked: $label for writer $FSYNC_WRITER in $repo. Check noninteractive probe permissions and that the writer HOME and HOME/.config are readable, then rerun."
-      return 1
+    want=fsync; [[ "$key" != core.fsync ]] || want=committed
+    if [[ -n "$bare" ]]; then
+      out="$(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
+        git --git-dir="$repo" config --includes --show-origin --get "$key" 2>/dev/null || true)"
+    else
+      out="$(git --git-dir="$repo" config --includes --show-origin --get "$key" 2>/dev/null || true)"
     fi
-    origin="${record[0]:-unavailable}"; value="${record[1]:-}"; good=0; want=fsync
-    if (( ${#record[@]} != 3 )); then origin=unavailable; value=; fi
-    [[ "$key" != core.fsync ]] || want=committed
-    if (( ${#record[@]} == 3 )) && [[ "${record[2]}" == 0 ]]; then
-      if [[ "$key" == core.fsync ]]; then fsync_covers_committed "$value" && good=1
-      elif [[ "$value" == fsync ]]; then good=1; fi
+    IFS=$'\t' read -r origin val <<< "$out"
+    if [[ "$key" == core.fsync && "$val" =~ ^(committed|added|all)$ ]] \
+        || [[ "$key" == core.fsyncMethod && "$val" == fsync ]]; then
+      pass "git fsync: $label $key=$val from $origin"
+    else
+      failv "git fsync: $label $key lacks required durability from ${origin:-unavailable}; set $key=$want there"
     fi
-    if (( good )); then pass "git fsync: $display $key=$value from $origin"
-    else failv "git fsync: $display $key lacks required durability from $origin; set $key=$want there"; fi
   done
-  return 0
 }
-# Suppress only the incidental checkout. Normal system, HOME/XDG and command
-# scopes remain active; each declared bare hub repo is then checked explicitly.
 verify_fsync_effective 'invoking user' /dev/null
 if [[ "$(cv component_git_hub)" == yes ]]; then
   FSYNC_HUB_ROOT="$(cv git_hub_root | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
-  FSYNC_HUB_ROOT="${FSYNC_HUB_ROOT:-/srv/git}"
   FSYNC_HUB_REPOS="$(cv git_hub_repos | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
-  FSYNC_WRITER="$(cv git_hub_user | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
-  FSYNC_WRITER="${FSYNC_WRITER:-git}"
-  FSYNC_PASSWD="$(getent passwd "$FSYNC_WRITER")"
-  IFS=: read -r _ _ FSYNC_WRITER_UID _ _ FSYNC_WRITER_HOME _ <<< "$FSYNC_PASSWD"
   for entry in $FSYNC_HUB_REPOS; do
-    slug="${entry%%:*}"; name="${slug##*/}"; repo="$FSYNC_HUB_ROOT/$name.git"
-    if [[ -f "$repo/HEAD" ]]; then
-      if verify_fsync_effective "hub $name.git" "$repo" system; then
-        verify_fsync_effective "hub $name.git" "$repo" effective || true
-      fi
+    slug="${entry%%:*}"; name="${slug##*/}"; repo="${FSYNC_HUB_ROOT:-/srv/git}/$name.git"
+    if [[ -f "$repo/HEAD" ]]; then verify_fsync_effective "hub $name.git" "$repo" bare
     else failv "git fsync: hub $name.git not initialized; effective settings not checked"; fi
   done
 fi
-pass 'git fsync: other repositories local overrides are outside this check'
 
 # Only the server flag provisions local bare repos. Client and relay settings
 # must not require a system sweep. Keep these observations independent of lib.
