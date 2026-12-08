@@ -965,6 +965,8 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }   # under the lock
   [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] \
     || { echo "git-hub send: the hub's $b is not $sha -- push it to the hub first" >&2; return 2; }
+  [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] \
+    || { echo "git-hub send: ${sha:0:9} was rejected; push a new commit to $b and send that" >&2; return 2; }   # release would drop the ask
   if [[ -n "$text" && "$(cat "$p.text" 2>/dev/null)" != "$text" ]]; then
     rm -f "$p.request" "$p.lease" "$p.stuck"   # the open request shows the old text: a new scan reads the new one
     atomic "$p.text" "$text" || return 1

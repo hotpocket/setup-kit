@@ -97,6 +97,9 @@ assert 'PR13. a verdict on the superseded sha forwards nothing' '(( rc != 0 )) &
 pgate "verdict deck $c3 reject --branch=feature/a 'fails the gate'"; rc=$?; pcli release
 assert 'PR14. a reject is recorded, its review and its ask closed, and not reopened for the same tip' \
   '(( rc == 0 )) && [[ -e "$PRS/deck.rejected.d/$c3" && ! -e "$PRS/deck.pr/feature@a.request" && ! -e "$PRS/deck.pr/feature@a.send" && "$(up_tip feature/a)" == "$c1" ]]'
+pgate "send deck feature/a $c3"; rcS=$?
+assert 'PR14b. sending a rejected head again is refused, never answered "asked" (release would drop it)' \
+  '(( rcS == 2 )) && grep -q "was rejected; push a new commit" "$TMP/out" && [[ ! -e "$PRS/deck.pr/feature@a.send" ]]'
 
 git -C "$W" checkout -q -b feature/b "$c1"; c4="$(pc c4)"; git -C "$W" push -q "$HUBD" feature/b; psend feature/b
 assert 'PR15. a stacked branch is reviewed from the GitHub tip it extends' \
