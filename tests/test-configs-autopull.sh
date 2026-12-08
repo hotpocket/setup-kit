@@ -127,7 +127,7 @@ assert 'a subdirectory, not the checkout root: refused' '(( rc == 1 )) && grep -
 
 # ---- the generated roster follows the checked-out Models table (the checkout's own rules-lint --write-roster)
 RJ="$HOME/.config/agent-roster.json"
-fresh; mkdir -p "$W/bin"; cat > "$W/bin/rules-lint" <<'PY'
+cat > "$TMP/fake-rules-lint" <<'PY'
 import os, pathlib, sys
 assert sys.argv[1:] == ['--write-roster']
 if os.path.exists(os.environ['TMP'] + '/roster-fail'): print('rules-lint: failed to write roster', file=sys.stderr); sys.exit(1)
@@ -135,7 +135,8 @@ t = pathlib.Path.home() / '.config' / 'agent-roster.json'; want = open('rules.md
 if t.exists() and t.read_text() == want: sys.exit(0)
 t.parent.mkdir(parents=True, exist_ok=True); t.write_text(want); print('Wrote ~/.config/agent-roster.json')
 PY
-commit "$W" models rules.md; push; release; rm -f "$RJ"; pull
+with_lint() { mkdir -p "$W/bin"; cp "$TMP/fake-rules-lint" "$W/bin/rules-lint"; commit "$W" "$1" rules.md; push; release; rm -f "$RJ"; }
+fresh; with_lint models; pull
 assert 'a release that changes the Models table: pulled, roster rebuilt from it' '(( rc == 0 )) && at HEAD && [[ "$(cat "$RJ")" == models ]] && grep -q "rebuilt ~/.config/agent-roster.json" "$TMP/out"'
 pull
 assert 'up to date, roster current: nothing written, no line' '(( rc == 0 )) && grep -q "up to date" "$TMP/out" && ! grep -q rebuilt "$TMP/out"'
@@ -145,6 +146,10 @@ touch "$TMP/roster-fail"; commit "$W" models2 rules.md; push; release; pull
 assert 'roster write fails: the pull stands, the unit fails and says why' '(( rc == 1 )) && at HEAD && grep -q "ROSTER NOT REBUILT: rules-lint: failed to write roster" "$TMP/out" && [[ "$(cat "$RJ")" == models ]]'
 rm -f "$TMP/roster-fail"; pull
 assert 'next run: roster rebuilt' '(( rc == 0 )) && [[ "$(cat "$RJ")" == models2 ]] && grep -q rebuilt "$TMP/out"'
+echo old > "$RJ"; touch "$TMP/roster-fail"; route "$TMP/gone.git"; pull
+assert 'source unreachable, roster write fails: still a failed unit' '(( rc == 1 )) && grep -q "ROSTER NOT REBUILT" "$TMP/out" && [[ "$(cat "$RJ")" == old ]]'
+rm -f "$TMP/roster-fail"; pull
+assert 'source unreachable, at the last verified release: roster rebuilt, skipped' '(( rc == 0 )) && [[ "$(cat "$RJ")" == models2 ]] && grep -q "unreachable; skipped" "$TMP/out"'
 rm -f "$RJ"
 
 # ---- kill -9 mid-unit: a git that does part of the merge, then SIGKILLs the
@@ -166,6 +171,9 @@ fresh; killrun 1
 assert 'kill -9 mid-merge: run died with files new, HEAD old, the record on disk' '(( rc == 137 )) && [[ "$(cat "$C/rules.md")" == two ]] && ! at HEAD && [[ -s "$C/.git/configs-autopull.pending" ]]'
 pull
 assert 'next run finishes exactly that update' '(( rc == 0 )) && grep -q "finished an interrupted update" "$TMP/out" && at HEAD && git -C "$C" diff --quiet HEAD && [[ ! -e "$C/.git/configs-autopull.pending" ]]'
+fresh; with_lint models; killrun 1; pull
+assert 'next run after an interrupted update: roster rebuilt' '(( rc == 0 )) && grep -q "finished an interrupted update" "$TMP/out" && [[ "$(cat "$RJ")" == models ]]'
+rm -f "$RJ"
 fresh; killrun 2
 assert 'kill -9 after the merge, before the record is removed' '(( rc == 137 )) && at HEAD && [[ -s "$C/.git/configs-autopull.pending" ]]'
 pull

@@ -72,9 +72,12 @@ clean() { g diff --quiet && g diff --cached --quiet; }
 # A failure keeps the pull and fails the unit; the next run tries again.
 roster() {
   [[ -f bin/rules-lint ]] || return 0
-  local out
-  out="$(timeout 60 python3 -I bin/rules-lint --write-roster 2>&1)" \
-    || { say "ROSTER NOT REBUILT: $(grep -m1 '^rules-lint:' <<< "$out" || echo 'rules-lint failed') (the checkout stays at $(g rev-parse --short HEAD); retried next run)"; exit 1; }
+  local out rc=0
+  out="$(timeout -k 5 60 python3 -I bin/rules-lint --write-roster 2>&1)" || rc=$?
+  if (( rc )); then
+    (( rc == 124 || rc == 137 )) && out="rules-lint: timed out after 60s"
+    say "ROSTER NOT REBUILT: $(grep -m1 '^rules-lint:' <<< "$out" || echo "rules-lint exit $rc") (the checkout stays at $(g rev-parse --short HEAD); retried next run)"; exit 1
+  fi
   if grep -q '^Wrote' <<< "$out"; then say "rebuilt ~/.config/agent-roster.json"; fi
   return 0
 }
@@ -106,6 +109,8 @@ if ! tip="$(exact_tip)" || ! [[ "$tip" =~ ^[0-9a-f]{40}$ ]] || ! fetch "$src" "+
   # Quiet only if what is checked out is inside the last release fetched.
   g merge-base --is-ancestor HEAD "$REL" 2>/dev/null \
     || refuse "release source unreachable, and HEAD is not in the last release fetched"
+  # At the last verified release: the roster still follows it (a failed write stays a failed unit offline).
+  [[ "$(g rev-parse HEAD)" == "$(g rev-parse --verify --quiet "$REL^{commit}")" ]] && roster
   say "release source unreachable; skipped, retrying next run"; exit 0
 fi
 touch "$gitdir/configs-autopull.fetched"
