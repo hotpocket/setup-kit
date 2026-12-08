@@ -123,6 +123,15 @@ env PATH="$BIN:/usr/bin:/bin" "$SWEEP" "$SL/missing-root" > "$TMP/out" 2>&1; MIS
 assert 'SL17. symlinked or missing hub root fails closed without touching locks' \
   '(( LINK_RC == 1 && MISS_RC == 1 )) && [[ "$(cat "$ROOT/books.git/refs/heads/main.lock")" == preserve ]]'
 
+mkdir -p "$SL/outside-parent/nested"
+git init -q --bare "$SL/outside-parent/nested/books.git"
+printf preserve > "$SL/outside-parent/nested/books.git/HEAD.lock"
+ln -s "$SL/outside-parent" "$SL/ancestor-link"
+env PATH="$BIN:/usr/bin:/bin" "$SWEEP" "$SL/ancestor-link/nested" > "$TMP/out" 2>&1; ANC_RC=$?
+env PATH="$BIN:/usr/bin:/bin" "$SWEEP" "$SL/outside-parent/nested/../nested" > "$TMP/out" 2>&1; DOTDOT_RC=$?
+assert 'SL17b. symlinked ancestor or dotdot segment in git_hub_root is refused and preserves outside HEAD.lock' \
+  '(( ANC_RC == 1 && DOTDOT_RC == 1 )) && [[ "$(cat "$SL/outside-parent/nested/books.git/HEAD.lock")" == preserve ]]'
+
 mkdir -p "$SL/verify-kit"
 cp "$KIT_DIR/verify.sh" "$SL/verify-kit/"
 ln -s "$KIT_DIR/manifests" "$SL/verify-kit/manifests"

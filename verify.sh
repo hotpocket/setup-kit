@@ -79,22 +79,46 @@ for pair in core.fsync=committed core.fsyncMethod=fsync; do
   fi
 done
 
+verify_fsync_writer_query() {
+  local repo="$1" key="$2"
+  [[ "$FSYNC_WRITER_UID" =~ ^[0-9]+$ && "$FSYNC_WRITER_HOME" == /* ]] || return 77
+  local -a probe=(env -i "HOME=$FSYNC_WRITER_HOME" "XDG_CONFIG_HOME=$FSYNC_WRITER_HOME/.config" "PATH=$PATH" /bin/sh -c '
+    uid=$1; shift
+    [ "$(id -u)" = "$uid" ] || exit 77
+    for d in "$HOME" "$HOME/.config" "$HOME/.config/git"; do
+      [ "$d" != "$HOME" ] && [ ! -e "$d" ] || { [ -d "$d" ] && [ -r "$d" ] && [ -x "$d" ]; } || exit 77
+    done
+    for f in "$HOME/.gitconfig" "$HOME/.config/git/config"; do
+      [ ! -e "$f" ] || [ -r "$f" ] || exit 77
+    done
+    exec "$@"
+  ' verify-fsync "$FSYNC_WRITER_UID" git --git-dir="$repo" config --null --includes --show-origin --get "$key")
+  [[ "$FSYNC_WRITER_UID" == "$(id -u)" ]] || probe=(sudo -n -H -u "$FSYNC_WRITER" -- "${probe[@]}")
+  "${probe[@]}" 2>/dev/null
+}
 verify_fsync_effective() {
-  local label="$1" repo="$2" bare="${3:-}" key want out origin val
+  local label="$1" repo="$2" writer="${3:-}" key want origin val
+  local -a record
   for key in core.fsync core.fsyncMethod; do
     want=fsync; [[ "$key" != core.fsync ]] || want=committed
-    if [[ -n "$bare" ]]; then
-      out="$(env -u GIT_CONFIG_COUNT -u GIT_CONFIG_PARAMETERS GIT_CONFIG_GLOBAL=/dev/null XDG_CONFIG_HOME=/dev/null \
-        git --git-dir="$repo" config --includes --show-origin --get "$key" 2>/dev/null || true)"
-    else
-      out="$(git --git-dir="$repo" config --includes --show-origin --get "$key" 2>/dev/null || true)"
+    mapfile -d '' -t record < <(
+      if [[ -n "$writer" ]]; then verify_fsync_writer_query "$repo" "$key"
+      else git --git-dir="$repo" config --null --includes --show-origin --get "$key" 2>/dev/null; fi
+      printf '%s\0' "$?"
+    )
+    if [[ -n "$writer" ]] && { (( ${#record[@]} != 3 )) || [[ "${record[2]:-}" != 0 ]]; }; then
+      failv "not checked: $label for writer $FSYNC_WRITER in $repo. Check noninteractive probe permissions and that the writer HOME and HOME/.config are readable, then rerun."
+      return 1
     fi
-    IFS=$'\t' read -r origin val <<< "$out"
+    origin=unavailable; val=
+    if (( ${#record[@]} == 3 )) && [[ "${record[2]}" == 0 ]]; then
+      origin="${record[0]}"; val="${record[1]}"
+    fi
     if [[ "$key" == core.fsync && "$val" =~ ^(committed|added|all)$ ]] \
         || [[ "$key" == core.fsyncMethod && "$val" == fsync ]]; then
       pass "git fsync: $label $key=$val from $origin"
     else
-      failv "git fsync: $label $key lacks required durability from ${origin:-unavailable}; set $key=$want there"
+      failv "git fsync: $label $key lacks required durability from $origin; set $key=$want there"
     fi
   done
 }
@@ -102,9 +126,12 @@ verify_fsync_effective 'invoking user' /dev/null
 if [[ "$(cv component_git_hub)" == yes ]]; then
   FSYNC_HUB_ROOT="$(cv git_hub_root | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
   FSYNC_HUB_REPOS="$(cv git_hub_repos | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
+  FSYNC_WRITER="$(cv git_hub_user | sed 's/^"\(.*\)"$/\1/; s/^'"'"'\(.*\)'"'"'$/\1/')"
+  FSYNC_WRITER="${FSYNC_WRITER:-git}"
+  IFS=: read -r _ _ FSYNC_WRITER_UID _ _ FSYNC_WRITER_HOME _ <<< "$(getent passwd "$FSYNC_WRITER")"
   for entry in $FSYNC_HUB_REPOS; do
     slug="${entry%%:*}"; name="${slug##*/}"; repo="${FSYNC_HUB_ROOT:-/srv/git}/$name.git"
-    if [[ -f "$repo/HEAD" ]]; then verify_fsync_effective "hub $name.git" "$repo" bare
+    if [[ -f "$repo/HEAD" ]]; then verify_fsync_effective "hub $name.git" "$repo" writer || true
     else failv "git fsync: hub $name.git not initialized; effective settings not checked"; fi
   done
 fi

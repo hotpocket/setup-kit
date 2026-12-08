@@ -1,11 +1,12 @@
 #!/usr/bin/python3
 """Recover Git-owned transaction locks before the hub's boot login barrier."""
 import os
-from pathlib import Path
+import stat
 import subprocess
 import sys
 
 LATE_START_EXIT = 75  # SuccessExitStatus in git-hub-stale-locks.service.
+DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 TOP_LOCKS = ('HEAD.lock', 'packed-refs.lock', 'config.lock', 'shallow.lock', 'index.lock')
 OBJECT_LOCKS = {
     'objects/info': ('packs.lock', 'commit-graph.lock'),
@@ -15,50 +16,86 @@ OBJECT_LOCKS = {
 }
 
 
-def is_reg(p):
-    return not p.is_symlink() and p.is_file()
+def open_dir(parent, name):
+    try:
+        return os.open(name, DIR_FLAGS, dir_fd=parent)
+    except (FileNotFoundError, NotADirectoryError):
+        return None
 
 
-def is_dir(p):
-    return not p.is_symlink() and p.is_dir()
+def open_path(parent, parts):
+    fd = os.dup(parent)
+    for name in parts:
+        next_fd = open_dir(fd, name)
+        os.close(fd)
+        if next_fd is None:
+            return None
+        fd = next_fd
+    return fd
 
 
-def remove_lock(p):
-    if not is_reg(p):
+def is_reg(fd, name):
+    try:
+        return stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
+    except FileNotFoundError:
+        return False
+
+
+def remove_lock(fd, name, display):
+    try:
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+    except FileNotFoundError:
         return 0
-    info = p.lstat()
-    p.unlink()
-    print(f'removed path={str(p)!r} size={info.st_size} mtime={int(info.st_mtime)}', flush=True)
+    if not stat.S_ISREG(info.st_mode):
+        return 0
+    os.unlink(name, dir_fd=fd)
+    print(f'removed path={display!r} size={info.st_size} mtime={int(info.st_mtime)}', flush=True)
     return 1
 
 
-def sweep_refs(directory):
+def sweep_refs(fd, display):
     removed = 0
-    for entry in sorted(directory.iterdir()):
-        if is_dir(entry):
-            removed += sweep_refs(entry)
-        elif entry.name.endswith('.lock'):
-            removed += remove_lock(entry)
+    for name in sorted(os.listdir(fd)):
+        path = f'{display}/{name}'
+        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+        if stat.S_ISDIR(info.st_mode):
+            child = open_dir(fd, name)
+            if child is not None:
+                try:
+                    removed += sweep_refs(child, path)
+                finally:
+                    os.close(child)
+        elif name.endswith('.lock'):
+            removed += remove_lock(fd, name, path)
     return removed
 
 
-def sweep_repo(repo):
-    if not (is_reg(repo / 'HEAD') and is_reg(repo / 'config')
-            and is_dir(repo / 'objects') and is_dir(repo / 'refs')):
+def sweep_repo(fd, display):
+    if not is_reg(fd, 'HEAD') or not is_reg(fd, 'config'):
         return 0
-    removed = sweep_refs(repo / 'refs')
+    objects = open_dir(fd, 'objects')
+    refs = open_dir(fd, 'refs')
+    if objects is not None:
+        os.close(objects)
+    if refs is None or objects is None:
+        if refs is not None:
+            os.close(refs)
+        return 0
+    try:
+        removed = sweep_refs(refs, f'{display}/refs')
+    finally:
+        os.close(refs)
     for name in TOP_LOCKS:
-        removed += remove_lock(repo / name)
+        removed += remove_lock(fd, name, f'{display}/{name}')
     for rel, names in OBJECT_LOCKS.items():
-        sub = repo
-        for part in rel.split('/'):
-            sub = sub / part
-            if not is_dir(sub):
-                sub = None
-                break
-        if sub is not None:
+        child = open_path(fd, rel.split('/'))
+        if child is None:
+            continue
+        try:
             for name in names:
-                removed += remove_lock(sub / name)
+                removed += remove_lock(child, name, f'{display}/{rel}/{name}')
+        finally:
+            os.close(child)
     return removed
 
 
@@ -81,17 +118,38 @@ def boot_started():
 def main():
     if len(sys.argv) != 2 or not sys.argv[1].startswith('/'):
         raise ValueError('expected one absolute git_hub_root')
+    parts = [p for p in sys.argv[1].split('/') if p]
+    if not parts or any(p in ('.', '..') for p in parts):
+        raise ValueError('git_hub_root must be a normalized absolute directory below /')
     if not os.environ.get('INVOCATION_ID'):
         raise ValueError('refusing direct run; start git-hub-stale-locks.service via systemd')
     started = boot_started()
-    root = Path(os.path.normpath(sys.argv[1]))
-    if root == Path('/') or not is_dir(root):
+    root_display = '/' + '/'.join(parts)
+    anchor = os.open('/', DIR_FLAGS)
+    try:
+        fd = open_path(anchor, parts)
+    finally:
+        os.close(anchor)
+    if fd is None:
         raise ValueError('git_hub_root must be an existing real directory below /')
-    if started:
-        print(f'git-hub stale-lock cleanup skipped: not early boot ({", ".join(started)} already started)',
-              flush=True)
-        return LATE_START_EXIT
-    removed = sum(sweep_repo(p) for p in sorted(root.iterdir()) if p.name.endswith('.git') and is_dir(p))
+    removed = 0
+    try:
+        if started:
+            print(f'git-hub stale-lock cleanup skipped: not early boot ({", ".join(started)} already started)',
+                  flush=True)
+            return LATE_START_EXIT
+        for name in sorted(os.listdir(fd)):
+            if not name.endswith('.git'):
+                continue
+            repo = open_dir(fd, name)
+            if repo is None:
+                continue
+            try:
+                removed += sweep_repo(repo, f'{root_display}/{name}')
+            finally:
+                os.close(repo)
+    finally:
+        os.close(fd)
     if not removed:
         print('no stale Git locks', flush=True)
 

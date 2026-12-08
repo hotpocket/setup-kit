@@ -19,20 +19,30 @@ ln -s ../git-hub-stale-locks.service "$KIT_GIT_HUB_SYSTEM_ROOT/etc/systemd/syste
 cat > "$BIN/sudo" <<'SH'
 #!/bin/bash
 printf '%s\n' "$*" >> "$CALLS"
+if [[ "$*" == '-n -H -u fixture-writer -- env -i '* ]]; then
+  [[ ! -e "${CALLS%/*}/writer-denied" ]] || exit 1
+  shift 5
+  exec "$@"
+fi
 [[ "$1" == git && "$2" == config && "$3" == --system ]] || exit 99
 [[ "${FSYNC_WRITE_FAIL:-0}" == 0 ]] || exit 1
 exec "$@"
 SH
+printf '#!/bin/bash\nexport GIT_CONFIG_SYSTEM=%q\nexec /usr/bin/git "$@"\n' "$GIT_CONFIG_SYSTEM" > "$BIN/git"
+printf '#!/bin/bash\nif [[ "$1" == passwd && "$2" == fixture-writer && -f %q ]]; then printf "fixture-writer:x:%%s:1000::%%s:/usr/bin/git-shell\\n" "$(cat %q)" %q; else exit 2; fi\n' \
+  "$TMP/writer.uid" "$TMP/writer.uid" "$TMP/writer-home" > "$BIN/getent"
+printf '#!/bin/bash\nif [[ "$*" == -u && "$HOME" == %q ]]; then cat %q; else exec /usr/bin/id "$@"; fi\n' \
+  "$TMP/writer-home" "$TMP/writer.uid" > "$BIN/id"
 printf '#!/bin/bash\n[[ "$*" == "show -p Timezone --value" ]] && echo America/Los_Angeles\n' > "$BIN/timedatectl"
 printf '#!/bin/bash\n[[ "$*" == -a ]] && echo en_US.utf8\n' > "$BIN/locale"
 printf '#!/bin/bash\necho none\n' > "$BIN/systemd-detect-virt"
-printf '#!/bin/bash\nexit 2\n' > "$BIN/getent"
 printf '#!/bin/bash\necho fixture-host\n' > "$BIN/hostname"
 for tool in lspci systemctl journalctl coredumpctl dpkg gh; do printf '#!/bin/bash\nexit 0\n' > "$BIN/$tool"; done
 chmod +x "$BIN"/*
 
 reset() {
-  rm -rf "$GIT_CONFIG_SYSTEM" "$GIT_CONFIG_SYSTEM.lock" "$HOME" "$TMP/hub"
+  chmod 700 "$TMP/writer-home" 2>/dev/null || true
+  rm -rf "$GIT_CONFIG_SYSTEM" "$GIT_CONFIG_SYSTEM.lock" "$HOME" "$TMP/hub" "$TMP/writer-home" "$TMP/writer.uid" "$TMP/writer-denied"
   mkdir -p "$HOME"
   printf '%s\n' profile=workstation headless=yes configs=no cond_nvidia=no group_dev_cloud=no \
     lang_python=no lang_node=no lang_flutter=no component_oom_zram=no \
@@ -41,6 +51,12 @@ reset() {
   : > "$CALLS"; : > "$TMP/out"; PROFILE=workstation; export FSYNC_WRITE_FAIL=0
 }
 seed() { printf '[core]\n\tfsync = committed\n\tfsyncMethod = fsync\n' > "$GIT_CONFIG_SYSTEM"; }
+hub() {
+  seed; mkdir -p "$TMP/hub" "$TMP/writer-home"
+  git init -q --bare "$TMP/hub/source.git"
+  /usr/bin/id -u > "$TMP/writer.uid"
+  printf '\ncomponent_git_hub=yes\ngit_hub_user=fixture-writer\ngit_hub_root="%s"\ngit_hub_repos="acme/source"\n' "$TMP/hub" >> "$HOST_CONF"
+}
 # shellcheck disable=SC2034
 phase() { bash "$K/profiles/$PROFILE/00-identity.sh" "${1:-install}" > "$TMP/out" 2>&1; RC=$?; }
 # shellcheck disable=SC2034
@@ -96,15 +112,40 @@ assert 'doctor fails on user global core.fsyncMethod override while still runnin
 reset; seed; git config --global core.fsync all; verify
 assert 'verify accepts core.fsync=all override' '(( RC == 0 )) && contains "PASS  git fsync: invoking user core.fsync=all"'
 
-reset; seed; mkdir -p "$TMP/hub"; git init -q --bare "$TMP/hub/source.git"
-printf '\ncomponent_git_hub=yes\ngit_hub_root="%s"\ngit_hub_repos="acme/source"\n' "$TMP/hub" >> "$HOST_CONF"
-verify
+reset; hub; verify
 assert 'managed bare hub repo inherits system policy and passes' \
   '(( RC == 0 )) && contains "PASS  git fsync: hub source.git core.fsync=committed"'
 
 git --git-dir="$TMP/hub/source.git" config core.fsync none; verify
 assert 'managed bare hub repo local core.fsync=none override fails with repo origin' \
   '(( RC != 0 )) && contains "FAIL  git fsync: hub source.git core.fsync" && contains "file:$TMP/hub/source.git/config"'
+
+reset; hub; printf '[core]\n\tfsync = "committed\\nnone"\n' >> "$TMP/hub/source.git/config"; verify
+assert 'quoted multiline core.fsync is never truncated to a pass' \
+  '(( RC != 0 )) && contains "FAIL  git fsync: hub source.git core.fsync"'
+
+reset; hub; printf '[core]\nfsync=none\n' > "$TMP/writer-home/.gitconfig"; verify
+assert 'hub writer .gitconfig core.fsync=none fails verify with writer origin' \
+  '(( RC != 0 )) && contains "FAIL  git fsync: hub source.git core.fsync" && contains "file:$TMP/writer-home/.gitconfig"'
+phase check
+assert 'hub writer .gitconfig core.fsync=none fails doctor with writer origin' \
+  '(( RC != 0 )) && contains "[FAIL]  git fsync: hub source.git core.fsync" && contains "file:$TMP/writer-home/.gitconfig"'
+
+reset; hub; mkdir -p "$TMP/writer-home/.config/git"; printf '[core]\nfsync=none\n' > "$TMP/writer-home/.config/git/config"; verify
+assert 'hub writer XDG config core.fsync=none fails verify with XDG origin' \
+  '(( RC != 0 )) && contains "FAIL  git fsync: hub source.git core.fsync" && contains "file:$TMP/writer-home/.config/git/config"'
+
+reset; hub; chmod 000 "$TMP/writer-home"; verify; chmod 700 "$TMP/writer-home"
+assert 'unreadable hub writer home fails closed as not checked' \
+  '(( RC != 0 )) && contains "not checked: hub source.git" && ! contains "PASS  git fsync: hub source.git core.fsync"'
+
+reset; hub; echo "$(( $(/usr/bin/id -u) + 1 ))" > "$TMP/writer.uid"; verify
+assert 'noninteractive sudo probe checks another hub writer identity and passes' \
+  '(( RC == 0 )) && contains "PASS  git fsync: hub source.git core.fsync=committed" && grep -q -- "-n -H -u fixture-writer -- env -i" "$CALLS"'
+
+touch "$TMP/writer-denied"; verify
+assert 'denied noninteractive sudo probe fails closed as not checked' \
+  '(( RC != 0 )) && contains "not checked: hub source.git" && ! contains "PASS  git fsync: hub source.git core.fsync"'
 
 echo "git-fsync: $pass passed, $fail failed"
 (( fail == 0 ))
