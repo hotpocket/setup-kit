@@ -847,7 +847,8 @@ release_prune() {  # release_prune <name> <bare> <head> <hubsha>: branches alrea
 # through the gate. The range is everything GitHub lacks: base is the GitHub branch tip it extends with the fewest new
 # commits. A pass forwards exactly that sha to the same branch (fast-forward or create, never forced). State per
 # branch in $RSTATE/<name>.pr/<branch with / as @>.{request,lease,stuck}; rejects share <name>.rejected.d.
-# A scan repo's reject also leaves <key>.rejected (<sha> <text digest>): send lifts that reject only for a new text.
+# A scan repo's reject also leaves <key>.rejected (<sha> <text digest>); a send of that sha with a new text writes
+# <key>.retry (<sha> <new digest>), which lets only this branch's new scan through. Only a pass clears the reject.
 release_prs() {  # release_prs <name>; under the release lock
   local name="$1" globs d up head out t ref b h key u base best n now lsha lexp lsent ltries tries issued why p f
   globs="$(pr_globs "$name")"; [[ -n "$globs" ]] || return 0
@@ -879,7 +880,7 @@ release_prs() {  # release_prs <name>; under the release lock
     [[ "$b" =~ $PR_NAME_RE ]] || { echo "$name $b: branch name outside [A-Za-z0-9._/-] -- not forwarded"; continue; }
     (( ${#b} <= 200 )) || { echo "$name ${b:0:60}...: branch name over 200 characters -- not forwarded"; continue; }
     key="${b//\//@}"; live[$key]=1; p="$RSTATE/$name.pr/$key"; u="${gh[$b]:-}"
-    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && { rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text"; continue; }
+    [[ -e "$RSTATE/$name.rejected.d/$h" ]] && ! retry_ok "$p" "$h" && { rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text" "$p.retry"; continue; }
     if [[ "$u" == "$h" ]]; then rm -f "$p.request" "$p.lease" "$p.stuck" "$p.send" "$p.text"; continue; fi
     # Only a tip someone asked to send (gate `send`) is reviewed, and an open review of this tip stays open; any
     # other hub branch is a backup (Brandon, 2026-12-07). A newer push closes the review until it is sent again.
@@ -966,20 +967,27 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   held "$name" && { echo "git-hub send: $name is held (git_hub_hold) -- nothing queued" >&2; return 1; }   # under the lock
   [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] \
     || { echo "git-hub send: the hub's $b is not $sha -- push it to the hub first" >&2; return 2; }
+  local retry=""
   if [[ -e "$RSTATE/$name.rejected.d/$sha" ]]; then   # release would drop the ask: refuse it here
-    # A scan repo's reject holds the pair (commit, PR text) (RTB lobby, 2026-12-08, on Brandon's "we shouldn't have
-    # machinery that blocks us from being productive"): new text for this branch gets a fresh scan of the whole diff.
-    local rs="" rd=""; read -r rs rd < "$p.rejected" 2>/dev/null
-    if [[ -n "$text" && "$rs" == "$sha" && "$rd" =~ ^[0-9a-f]{64}$ && "$rd" != "$(printf '%s\n' "$text" | sha256sum | cut -c1-64)" ]]; then
-      rm -f "$RSTATE/$name.rejected.d/$sha" "$p.rejected" || return 1
-      rlog "$name $b ${sha:0:9}: reject lifted -- sent again with a new PR text, for a new scan" || return 1
+    # A scan repo's reject holds the pair (commit, PR text) for this branch (RTB lobby, 2026-12-08, on Brandon's "we
+    # shouldn't have machinery that blocks us from being productive"): a new text gets this branch a fresh scan of the
+    # whole diff. The reject itself stays (default branch, other branches) until a pass of this sha clears it.
+    local rs="" rd=""; { read -r rs rd < "$p.rejected"; } 2>/dev/null
+    if [[ -n "$text" && "$rs" == "$sha" && "$rd" =~ ^[0-9a-f]{64}$ ]]; then
+      [[ "$rd" != "$(printf '%s\n' "$text" | sha256sum | cut -c1-64)" ]] \
+        || { echo "git-hub send: ${sha:0:9} was rejected with this PR text; send it with a corrected text, or push a new commit to $b and send that" >&2; return 2; }
+      retry=1
     else
-      echo "git-hub send: ${sha:0:9} was rejected$([[ -n "$text" ]] && echo " with this PR text"); $([[ -n "$(scan_seat "$name")" ]] && echo "send it with a corrected PR text, or ")push a new commit to $b and send that" >&2; return 2
+      echo "git-hub send: ${sha:0:9} was rejected; push a new commit to $b and send that" >&2; return 2
     fi
   fi
   if [[ -n "$text" && "$(cat "$p.text" 2>/dev/null)" != "$text" ]]; then
     rm -f "$p.request" "$p.lease" "$p.stuck"   # the open request shows the old text: a new scan reads the new one
     atomic "$p.text" "$text" || return 1
+  fi
+  if [[ -n "$retry" ]]; then   # after the text: retry_ok checks the kept text against this digest
+    atomic "$p.retry" "$sha $(sha256sum < "$p.text" | cut -c1-64)" || return 1
+    rlog "$name $b ${sha:0:9}: rejected, sent again with a new PR text -- a new scan for this branch" || return 1
   fi
   # asking again revives a review that ended twice without a verdict
   [[ "$(cat "$p.stuck" 2>/dev/null)" == "$sha" ]] && rm -f "$p.stuck" "$p.lease" "$p.request"
@@ -990,6 +998,11 @@ send_pr() {  # <name> <branch> <sha>: ask for a review of exactly the hub's tip 
   echo "git-hub send: $name $b ${sha:0:9} asked; the release run queues its review (git-hub-release.path)"
 }
 
+retry_ok() {  # <p> <sha>: this branch was sent again at a rejected sha with a new PR text, and that text is the one kept
+  local rs="" rd=""
+  { read -r rs rd < "$1.retry"; } 2>/dev/null && [[ "$rs" == "$2" && "$rd" =~ ^[0-9a-f]{64}$ ]] \
+    && [[ "$(sha256sum < "$1.text" 2>/dev/null | cut -c1-64)" == "$rd" ]]
+}
 pr_lease_is() {  # <name> <branch> <sha>: that branch's open review is exactly this sha
   local p="$RSTATE/$1.pr/${2//\//@}" lsha rn rb rs _r
   read -r lsha _r < "$p.lease" 2>/dev/null && [[ "$lsha" == "$3" ]] || return 1
@@ -1016,7 +1029,7 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
       r="$(python3 -I -c 'import json,sys; print(json.loads(sys.argv[1]).get("ok", ""))' "$text")" || return 1
       [[ -z "$r" || "$r" == "$ok" ]] || { echo "git-hub: the send named Brandon's yes as $r: pass with --ok=$r" >&2; return 2; }
     fi
-    [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] \
+    [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] || retry_ok "$p" "$sha" \
       || { echo "git-hub: ${sha:0:9} was rejected; push a new commit to $b for a new review" >&2; return 2; }
     # Brandon's yes is on disk before the push (Fable, 2026-12-05): no log line, no forward
     # the courier's proof that this sha passed review with his yes, before the push (a crash after it leaves
@@ -1030,14 +1043,15 @@ verdict_pr() {  # <name> <bare> <upstream> <branch> <sha> <pass|reject> <note> <
     fi
     push_up "$d" "$up" "$sha:refs/heads/$b" "pull request branch, after review -- $note -- $line" || return 1
     atomic "$STATE/$name/$b" "$sha" || return 1
-    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text"
+    rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text" "$p.retry" "$p.rejected"
     for r in "$RSTATE/$name.rejected.d"/*; do
       [[ -e "$r" ]] && hg "$d" merge-base --is-ancestor "${r##*/}" "$sha" 2>/dev/null && rm -f "$r"
     done
   else
-    atomic "$RSTATE/$name.rejected.d/$sha" "$line" || return 1
-    rm -f "$p.rejected"   # the (commit, text) pair this reject holds: send lifts it only for a new text
+    # the (commit, text) pair this reject holds, written first: a kill before the marker leaves only an unused record
+    rm -f "$p.rejected" "$p.retry"
     [[ ! -s "$p.text" ]] || atomic "$p.rejected" "$sha $(sha256sum < "$p.text" | cut -c1-64)" || return 1
+    atomic "$RSTATE/$name.rejected.d/$sha" "$line" || return 1
     rm -f "$p.lease" "$p.request" "$p.stuck" "$p.send" "$p.text"
     rlog "$name $b ${sha:0:9}: rejected -- $line"
     for r in "$RSTATE/$name.pr"/*.lease; do   # the same commit open on another branch is rejected with it
@@ -1260,7 +1274,7 @@ gate_pending_prs() {  # <name>: open pull request branch reviews, header "=== na
        && "$lsha" == "$sha" && "$issued" =~ ^[1-9][0-9]*$ ]] || continue
     [[ "$(cat "${f%.request}.stuck" 2>/dev/null)" != "$sha" ]] || continue
     [[ "$(tip_of "$(bare "$name")" "$b")" == "$sha" ]] || continue   # superseded or gone
-    [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] || continue
+    [[ ! -e "$RSTATE/$name.rejected.d/$sha" ]] || retry_ok "${f%.request}" "$sha" || continue
     printf '=== %s %s %s %s\n' "$name" "$sha" "$issued" "$b"; cat "$f" || return 1
   done
   return 0

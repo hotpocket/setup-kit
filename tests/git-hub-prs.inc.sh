@@ -291,14 +291,20 @@ pgate "verdict deck $ok1 pass --branch=fix/ok --scan=s/m --text=$dgO --ok=lobby-
 assert 'SC17. the send can name where his yes is: the brief points at it, and a pass must use exactly it' \
   '(( rcB == 2 && rcW == 2 && rc == 0 )) && grep -q "as the send names it: lobby-thread/msg-77" "$TMP/brief-ok" && grep -q "It need not name a sha" "$TMP/brief-ok" && grep -q "used up once fix/ok has merged" "$TMP/brief-ok" && grep -qF "squash merges count" "$TMP/brief-ok" && grep -qF "the one base his yes names (allowed: none, so no pass)" "$TMP/brief-ok" && grep -qF "needs a new yes" "$TMP/brief-ok" && [[ "$(up_tip fix/ok)" == "$ok1" ]]'
 git -C "$W" checkout -q -b fix/rj "$devtip"; rj1="$(pc rj1)"; git -C "$W" push -q "$HUBD" fix/rj
+git -C "$W" branch -q fix/rj2 "$rj1"; git -C "$W" push -q "$HUBD" fix/rj2   # a sibling at the same commit
 printf '%s' '{"title":"Text A","body":"B"}' | pgate "send deck fix/rj $rj1"; pcli release
+dgA="$(sha256sum < "$PRS/deck.pr/fix@rj.text" | cut -c1-64)"
 pgate "verdict deck $rj1 reject --branch=fix/rj 'the PR text does not name the build change'"
+rjrec="$(cat "$PRS/deck.pr/fix@rj.rejected" 2>/dev/null)"
 printf '%s' '{"title":"Text A","body":"B"}' | pgate "send deck fix/rj $rj1"; rcSame=$?; cp "$TMP/out" "$TMP/rj-same"
 printf '%s' '{"title":"Text B names the build change","body":"B"}' | pgate "send deck fix/rj $rj1"; rcNew=$?; pcli release
+held_after=0; [[ -e "$PRS/deck.rejected.d/$rj1" ]] && held_after=1
+pgate pending; cp "$TMP/out" "$TMP/rj-pend"
+printf '%s' '{"title":"Sibling","body":"B"}' | pgate "send deck fix/rj2 $rj1"; rcSib=$?
 dgR="$(sha256sum < "$PRS/deck.pr/fix@rj.text" | cut -c1-64)"
 pgate "verdict deck $rj1 pass --branch=fix/rj --scan=s/m --text=$dgR --ok=t/m 'text fixed'"; rcP=$?
-assert 'SC18. a scan reject holds (commit, text): the same text is refused, a new text lifts it for a fresh scan that can pass' \
-  '(( rcSame == 2 && rcNew == 0 && rcP == 0 )) && grep -q "rejected with this PR text; send it with a corrected PR text" "$TMP/rj-same" && [[ ! -e "$PRS/deck.rejected.d/$rj1" && "$(up_tip fix/rj)" == "$rj1" ]]'
+assert 'SC18. a scan reject holds (commit, text) for its branch: same text refused; a new text gets this branch alone a fresh scan; the reject holds until that pass' \
+  '(( rcSame == 2 && rcNew == 0 && rcSib == 2 && rcP == 0 && held_after == 1 )) && grep -q "rejected with this PR text; send it with a corrected text" "$TMP/rj-same" && grep -q "^=== deck $rj1 .* fix/rj$" "$TMP/rj-pend" && [[ "$rjrec" == "$rj1 $dgA" && ! -e "$PRS/deck.rejected.d/$rj1" && "$(up_tip fix/rj)" == "$rj1" ]]'
 mv "$CONF.noscan" "$CONF"; pgate "verdict deck $st1 pass --branch=fix/st --scan=scan-thread/msg-10 --text=$dgA --ok=t/m 'not a scan repo'"; rc=$?
 assert 'SC4. --scan is refused for a repo that gets Sol' '(( rc == 2 )) && [[ -z "$(up_tip fix/st)" ]]'
 
