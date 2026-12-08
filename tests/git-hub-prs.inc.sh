@@ -286,7 +286,7 @@ dgO="$(sha256sum < "$PRS/deck.pr/fix@ok.text" | cut -c1-64)"; cp "$PRS/deck.pr/f
 pgate "verdict deck $ok1 pass --branch=fix/ok --scan=s/m --text=$dgO --ok=t/m 'another yes'"; rcW=$?
 pgate "verdict deck $ok1 pass --branch=fix/ok --scan=s/m --text=$dgO --ok=lobby-thread/msg-77 'the named yes'"; rc=$?
 assert 'SC17. the send can name where his yes is: the brief points at it, and a pass must use exactly it' \
-  '(( rcB == 2 && rcW == 2 && rc == 0 )) && grep -q "as the send names it: lobby-thread/msg-77" "$TMP/brief-ok" && [[ "$(up_tip fix/ok)" == "$ok1" ]]'
+  '(( rcB == 2 && rcW == 2 && rc == 0 )) && grep -q "as the send names it: lobby-thread/msg-77" "$TMP/brief-ok" && grep -q "It need not name a sha" "$TMP/brief-ok" && grep -q "used up once fix/ok has merged" "$TMP/brief-ok" && grep -qF "needs a new yes" "$TMP/brief-ok" && [[ "$(up_tip fix/ok)" == "$ok1" ]]'
 mv "$CONF.noscan" "$CONF"; pgate "verdict deck $st1 pass --branch=fix/st --scan=scan-thread/msg-10 --text=$dgA --ok=t/m 'not a scan repo'"; rc=$?
 assert 'SC4. --scan is refused for a repo that gets Sol' '(( rc == 2 )) && [[ -z "$(up_tip fix/st)" ]]'
 
