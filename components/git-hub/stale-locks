@@ -1,14 +1,11 @@
 #!/usr/bin/python3
 """Recover Git-owned transaction locks before the hub's boot login barrier."""
 import os
-import stat
+from pathlib import Path
 import subprocess
 import sys
 
-SYSTEMCTL = '/usr/bin/systemctl'
 LATE_START_EXIT = 75  # SuccessExitStatus in git-hub-stale-locks.service.
-
-DIR_FLAGS = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
 TOP_LOCKS = ('HEAD.lock', 'packed-refs.lock', 'config.lock', 'shallow.lock', 'index.lock')
 OBJECT_LOCKS = {
     'objects/info': ('packs.lock', 'commit-graph.lock'),
@@ -18,154 +15,83 @@ OBJECT_LOCKS = {
 }
 
 
-def open_dir(parent, name):
-    """Open one real directory, never a symlink, relative to a held parent."""
-    try:
-        return os.open(name, DIR_FLAGS, dir_fd=parent)
-    except (FileNotFoundError, NotADirectoryError):
-        return None
+def is_reg(p):
+    return not p.is_symlink() and p.is_file()
 
 
-def open_path(parent, path):
-    fd = os.dup(parent)
-    for name in path.split('/'):
-        next_fd = open_dir(fd, name)
-        os.close(fd)
-        if next_fd is None:
-            return None
-        fd = next_fd
-    return fd
+def is_dir(p):
+    return not p.is_symlink() and p.is_dir()
 
 
-def regular(fd, name):
-    try:
-        return stat.S_ISREG(os.stat(name, dir_fd=fd, follow_symlinks=False).st_mode)
-    except FileNotFoundError:
-        return False
-
-
-def remove_lock(fd, name, display):
-    try:
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-    except FileNotFoundError:
+def remove_lock(p):
+    if not is_reg(p):
         return 0
-    if not stat.S_ISREG(info.st_mode):
-        return 0
-    os.unlink(name, dir_fd=fd)
-    print(f'removed path={display!r} size={info.st_size} mtime={int(info.st_mtime)}', flush=True)
+    info = p.lstat()
+    p.unlink()
+    print(f'removed path={str(p)!r} size={info.st_size} mtime={int(info.st_mtime)}', flush=True)
     return 1
 
 
-def sweep_refs(fd, display):
+def sweep_refs(directory):
     removed = 0
-    for name in sorted(os.listdir(fd)):
-        path = f'{display}/{name}'
-        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
-        if stat.S_ISDIR(info.st_mode):
-            child = open_dir(fd, name)
-            if child is not None:
-                try:
-                    removed += sweep_refs(child, path)
-                finally:
-                    os.close(child)
-        elif name.endswith('.lock'):
-            removed += remove_lock(fd, name, path)
+    for entry in sorted(directory.iterdir()):
+        if is_dir(entry):
+            removed += sweep_refs(entry)
+        elif entry.name.endswith('.lock'):
+            removed += remove_lock(entry)
     return removed
 
 
-def sweep_repo(fd, display):
-    # A bare repo has these markers directly inside <name>.git, unlike a
-    # working clone or an arbitrary folder that happens to end in .git.
-    if not regular(fd, 'HEAD') or not regular(fd, 'config'):
+def sweep_repo(repo):
+    if not (is_reg(repo / 'HEAD') and is_reg(repo / 'config')
+            and is_dir(repo / 'objects') and is_dir(repo / 'refs')):
         return 0
-    objects = open_dir(fd, 'objects')
-    refs = open_dir(fd, 'refs')
-    if objects is not None:
-        os.close(objects)
-    if refs is None or objects is None:
-        if refs is not None:
-            os.close(refs)
-        return 0
-    try:
-        removed = sweep_refs(refs, f'{display}/refs')
-    finally:
-        os.close(refs)
+    removed = sweep_refs(repo / 'refs')
     for name in TOP_LOCKS:
-        removed += remove_lock(fd, name, f'{display}/{name}')
-    for path, names in OBJECT_LOCKS.items():
-        child = open_path(fd, path)
-        if child is None:
-            continue
-        try:
+        removed += remove_lock(repo / name)
+    for rel, names in OBJECT_LOCKS.items():
+        sub = repo
+        for part in rel.split('/'):
+            sub = sub / part
+            if not is_dir(sub):
+                sub = None
+                break
+        if sub is not None:
             for name in names:
-                removed += remove_lock(child, name, f'{display}/{path}/{name}')
-        finally:
-            os.close(child)
+                removed += remove_lock(sub / name)
     return removed
+
+
+def boot_started():
+    started = []
+    for unit, label in (('basic.target', 'basic target'),
+                        ('systemd-user-sessions.service', 'login barrier')):
+        state = subprocess.run(
+            ['systemctl', 'show', unit, '-p', 'InactiveExitTimestampMonotonic', '--value'],
+            capture_output=True, text=True, timeout=10,
+        )
+        ts = state.stdout.strip()
+        if state.returncode or (ts != '0' and not (ts.isascii() and ts.isdecimal() and int(ts) > 0)):
+            raise ValueError(f'{label} state unavailable; boot cleanup refused')
+        if ts != '0':
+            started.append(label)
+    return started
 
 
 def main():
     if len(sys.argv) != 2 or not sys.argv[1].startswith('/'):
         raise ValueError('expected one absolute git_hub_root')
-    # Only this system unit's ordering holds basic.target back during cleanup.
-    # MainPID uses the same early-safe manager query as the boot guards below.
-    refusal = ('Refusing to run directly: only `git-hub-stale-locks.service` has the required boot ordering '
-               '— use `systemctl start git-hub-stale-locks.service` instead.')
     if not os.environ.get('INVOCATION_ID'):
-        raise ValueError(refusal)
-    try:
-        owner = subprocess.run(
-            [SYSTEMCTL, 'show', 'git-hub-stale-locks.service', '-p', 'MainPID', '--value'],
-            capture_output=True, text=True, timeout=10,
-        )
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise ValueError(refusal) from exc
-    if owner.returncode or owner.stdout.strip() != str(os.getpid()):
-        raise ValueError(refusal)
-    # Wants preserves SSH on failure, but can retry a failed unit when another
-    # consumer starts. Ordinary services and root user managers may own Git
-    # locks as soon as basic starts, before the later login barrier. Skip if
-    # either has ever started, including failed/stopped units, but unavailable
-    # state still fails. Root systemctl uses PID 1's private socket without D-Bus.
-    started = []
-    for unit, label in (('basic.target', 'basic target'),
-                        ('systemd-user-sessions.service', 'login barrier')):
-        state = subprocess.run(
-            [SYSTEMCTL, 'show', unit, '-p', 'InactiveExitTimestampMonotonic', '--value'],
-            capture_output=True, text=True, timeout=10,
-        )
-        timestamp = state.stdout.strip()
-        if state.returncode or (timestamp != '0' and not (
-                timestamp.isascii() and timestamp.isdecimal() and int(timestamp) > 0)):
-            raise ValueError(f'{label} state unavailable; boot cleanup refused')
-        if timestamp != '0':
-            started.append(label)
-    root = os.path.normpath(sys.argv[1])
-    anchor = os.open('/', DIR_FLAGS)
-    try:
-        fd = open_path(anchor, root.lstrip('/')) if root != '/' else None
-    finally:
-        os.close(anchor)
-    if fd is None:
+        raise ValueError('refusing direct run; start git-hub-stale-locks.service via systemd')
+    started = boot_started()
+    root = Path(os.path.normpath(sys.argv[1]))
+    if root == Path('/') or not is_dir(root):
         raise ValueError('git_hub_root must be an existing real directory below /')
-    removed = 0
-    try:
-        if started:
-            print(f'git-hub stale-lock cleanup skipped: not early boot ({", ".join(started)} already started)',
-                  flush=True)
-            return LATE_START_EXIT
-        for name in sorted(os.listdir(fd)):
-            if not name.endswith('.git'):
-                continue
-            repo = open_dir(fd, name)
-            if repo is None:
-                continue
-            try:
-                removed += sweep_repo(repo, f'{root}/{name}')
-            finally:
-                os.close(repo)
-    finally:
-        os.close(fd)
+    if started:
+        print(f'git-hub stale-lock cleanup skipped: not early boot ({", ".join(started)} already started)',
+              flush=True)
+        return LATE_START_EXIT
+    removed = sum(sweep_repo(p) for p in sorted(root.iterdir()) if p.name.endswith('.git') and is_dir(p))
     if not removed:
         print('no stale Git locks', flush=True)
 
