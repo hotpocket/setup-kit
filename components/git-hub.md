@@ -304,7 +304,8 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
   `release/<name>.text.d/<sha>`; `pr-open` posts exactly that text, `pr-text` posts it to an already open pull
   request, and `pr-edit` and `issue-edit` refuse a title or body for a pull request whose head carries one.
 - `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --sol=<task>
-  --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it. The yes is fsynced into
+  --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it: his own words, or a yes the
+  record binds to exactly one ask (`YES_BINDING_CLAUSE`, Fable ruling r2, 2026-12-12); no sha needed. The yes is fsynced into
   `release.log` before the push (no log line, no forward), and a pull request branch pass writes
   `release/<name>.reviewed.d/<sha>` (`<branch> <ok> [base]`), the courier's only proof of review. No content path for these
   repos: every forward is a reviewed pass.
