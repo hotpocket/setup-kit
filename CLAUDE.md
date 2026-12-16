@@ -64,7 +64,6 @@ packages, toolchains, configs — idempotently.
 
 ## Git
 
-- Claude pushes after committing and says what was pushed and where. Never force-push.
 - On the hub box, "pushing to GitHub" is `git-hub forward <name>` (components/git-hub.md).
 
 ## Gotchas
@@ -88,24 +87,9 @@ packages, toolchains, configs — idempotently.
   nvidia driver of ANY version satisfies the manifest; the exact pin is only
   for boxes with no driver.
 
-## Session conduct
+## Project memory
 
-Session-start orientation is injected by the global `SessionStart` router
-(`~/bin/claude-orient`), which runs this repo's `scripts/session-start.sh`:
-latest recap pointer + open-todo count. Go deeper on demand — read the recap body
-in `vault/sessions/` or open `vault/todos/setup-kit.md`.
-
-**Vault access is file-first.** Use `scripts/vault-digest` for cheap reads —
-grep/awk over note frontmatter, no Obsidian app/CLI/GUI, safe across parallel
-sessions:
-- `scripts/vault-digest summaries [subdir]` — one-line gist per note (Level 0).
-- `scripts/vault-digest type <t>` / `concern <c>` — filter by frontmatter.
-- `scripts/vault-digest recap` / `todos` / `backlinks <note>` / `search <q>`.
-Read a full note body (Level 2) only after a summary points you to it. The
-`/vault` skill (Obsidian CLI) is an optional accelerator — never load-bearing.
-
-When you discover something durable (architecture, a gotcha, a decision and its
-why), write it back to the vault. **At session end**, offer `/vault recap`.
+Vault `vault/` · Tasks `vault/todos/setup-kit.md` · Digest `scripts/vault-digest`
 
 ## Docs layout
 
@@ -113,15 +97,4 @@ why), write it back to the vault. **At session end**, offer `/vault recap`.
 - `docs/reports/` — persistent, prepared deliverables meant to be kept/shared.
 - `docs/logs/` — transient/ephemeral output of repeatable processes (gitignored).
 
-## Skills available here
-
-- `vault` — persistent Obsidian memory (orient, look up, write back).
-- `gstack` — drive a real browser to research the web and produce results.
-- `code-review` — review the current diff for bugs and cleanups.
-
-## Rules of conduct
-
-(Idempotency, no-silent-sudo, and commit/push rules live in **Conventions** and
-**Git — pushes follow the marker** above.) Additionally:
-- Be brief: no preamble, no recap of what the user knows, no surveying paths not taken.
-- Reversible-by-default; confirm before hard-to-undo or outward-facing actions.
+See [Conventions](#conventions) for idempotency and sudo, and [Git](#git) for hub forwarding.

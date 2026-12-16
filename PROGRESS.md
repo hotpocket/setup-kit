@@ -36,7 +36,3 @@ current files and git history):
 Plan: move the private bits to a separate private/encrypted store, scrub
 `.configs` history (git filter-repo) of those paths, make `.configs` public,
 then test `curl … | bash` on a fresh 26.04 box.
-
-## Hard rules
-
-- Claude pushes after committing and says what was pushed and where. Never force-push.
