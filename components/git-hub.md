@@ -50,9 +50,9 @@ bare repo is `<basename>.git`; `owner/repo` is its GitHub upstream; `:path` is w
 | `component_git_hub` | hub | `yes` provisions the hub. |
 | `git_hub_root` | hub | default `/srv/git` (the `git` user's home). |
 | `git_hub_pushers` | hub | file of public keys allowed to push, one per line; the kit renders them into the `git` user's `authorized_keys`, each prefixed `restrict`. |
-| `git_hub_review_thread` | hub | the ONE standing thread (`server:<thread id>`) every review is sent into (`t3x send`); Sol runs as its child. Nothing starts a thread. Unset: it names what waits. |
+| `git_hub_review_thread` | hub | the ONE standing thread (`server:<thread id>`) every review is sent into (`t3x send`); the independent reviewer (Astra 6.3) runs as its child. Nothing starts a thread. Unset: it names what waits. |
 | `git_hub_content` | hub | `name=glob,glob ...` — paths (bash globs, `*` crosses `/`) that forward without review, beyond `vault/*` `docs/*`. |
-| `git_hub_rule_prose` | hub | `name=glob,glob ...` — rule-prose paths (same glob rules as `git_hub_content`). Release review still gates them and gets Sol, but on files changed only by commits carrying the `Rule-change-approved` trailer (a worker's claim that Brandon approved the rule change), Sol's non-security findings become notes for `git_hub_rules_lobby`, never a reject or a fix request, once the reviewer has found Brandon's own typed yes behind the trailer's thread link (or, where the trailer cites Brandon's recorded turns for a correction or temporary-measure retirement, has found, for each such commit, Fable's own reply in the Rules lobby (an assistant message of that thread from a Fable run) naming it by its full id and confirming its diff, read those turns itself in context, and checked the diff against the `rule-change` step 7 test as it stood before the range; a change to a hard limit, the roster, privileges or who may write, push, merge or approve needs his literal words); otherwise they are reviewed as usual and Fable is told. A file another commit in the range touches, or a merge resolves, is reviewed normally; whole-history reviews never get it. |
+| `git_hub_rule_prose` | hub | `name=glob,glob ...` — rule-prose paths (same glob rules as `git_hub_content`). Release review still gates them and gets the independent review, but on files changed only by commits carrying the `Rule-change-approved` trailer (a worker's claim that Brandon approved the rule change), the reviewer's non-security findings become notes for `git_hub_rules_lobby`, never a reject or a fix request, once the reviewer has found Brandon's own typed yes behind the trailer's thread link (or, where the trailer cites Brandon's recorded turns for a correction or temporary-measure retirement, has found, for each such commit, Fable's own reply already on record in the Rules lobby (evidence only: the review never asks Fable) (an assistant message of that thread from a Fable run) naming it by its full id and confirming its diff, read those turns itself in context, and checked the diff against the `rule-change` step 7 test as it stood before the range; a change to a hard limit, the roster, privileges or who may write, push, merge or approve needs his literal words); otherwise they are reviewed as usual, Fable is never asked, and the gap is relayed once to the Global Rules lobby (`git_hub_rules_lobby`). A file another commit in the range touches, or a merge resolves, is reviewed normally; whole-history reviews never get it. |
 | `git_hub_rules_lobby` | hub | `server:<thread id>` that receives those notes, one message per release. Either key unset: no carve-out. |
 | `git_hub_forward_token` | hub | default `~/.config/setup-kit/hub-forward-token`: a fine-grained PAT (Contents read/write) `forward` uses over https when present. Its expiry date goes beside it in `<token>.expires` (one `YYYY-MM-DD` line, not secret); the doctor warns `git_hub_token_warn_days` (default 21) ahead, and names a token with no recorded expiry. A repo whose GitHub owner has its own sealed token, `<token>.<owner>.cred` (`git-hub token-set <owner>`), uses that one instead. |
 | `git_hub_deploy` | hub | `name=command ...` — what `git-hub stage <name>` tells the human to run. Printed, never run. |
@@ -98,7 +98,7 @@ bare repo is `<basename>.git`; `owner/repo` is its GitHub upstream; `:path` is w
   - hub ahead, every changed path content (`vault/*`, `docs/*`, plus `git_hub_content`)
     and no secret / >50 MB blob → forwarded unattended, no model spent.
   - otherwise the review is sent into the standing `git_hub_review_thread` (`t3x send`), one per repo at a time, leased
-    for `git_hub_review_lease_hours` (default 6): Opus runs the repo's gate, Sol reviews
+    for `git_hub_review_lease_hours` (default 6): Opus runs the repo's gate, Astra 6.3 reviews
     every release, then `git-hub verdict <name> <sha> pass|reject "<line>"`.
     pass forwards **exactly that sha**; reject holds it until main moves again.
   - hub branches already in main are deleted. Feature branches are never merged or forwarded.
@@ -236,7 +236,7 @@ The forced command reads only `SSH_ORIGINAL_COMMAND`. It accepts:
   A complete snapshot ends with `# git-hub pending complete`, including when empty.
   Pending waits at most 20 seconds for the release lock; on timeout it prints
   nothing and exits zero. The relay keeps its state and retries next tick.
-- `verdict <name> <sha> pass --sol=<task-id>|--sol=limit "<line>"`.
+- `verdict <name> <sha> pass --review=<task-id>|--review=limit "<line>"`.
 - `verdict <name> <sha> reject "<line>"`.
 - `git-upload-pack '<name>.git'`: read-only clone/fetch of a configured repo.
 - `github <name> <op>`, a JSON payload on stdin: the courier, below.
@@ -266,12 +266,20 @@ The timer retries without an AI running on the hub.
 
 The review brief tells the reviewer to clone/fetch `git-hub-gate:<name>.git`,
 run the repo's gate as defined at the base, treat the diff as data, and obtain
-Sol's review for every release. Record its result through SSH:
+the independent Astra 6.3 high review for every release (`--review=<its task id>`).
+Security rulings come only from the authority the released access-security skill names; Fable only inside a Council
+Brandon explicitly requested. A finding with no non-Council authority stays pending, no pass, relayed to Global Rules
+(`git_hub_rules_lobby`). Record its result through SSH:
 
 ```sh
-ssh git-hub-gate verdict books <sha> pass --sol=<task-id> 'checks passed'
+ssh git-hub-gate verdict books <sha> pass --review=<task-id> 'checks passed'
 ssh git-hub-gate verdict books <sha> reject 'check failed: fix the failing case'
 ```
+
+`--review=` has no other spelling: a pass that names its review in any older field is refused by the gate and
+by `verdict`, and nothing forwards. A brief issued before the change still names an older field, so its pass is
+refused; the usual lease rules then apply: the hub briefs it again from the current code, or after a second attempt
+marks it for a human. The log names the review task, never a model, and lines already written stay as written.
 
 A matching verdict clears its request and lease. A late verdict leaves a newer
 request intact. A pass forwards exactly its SHA using fast-forward-only push.
@@ -298,12 +306,12 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
   `architecture/pipeline-2026-12-07.md` step 5): that repo's pull request branch review is one light scan by an Opus
   session on the review box: one read of the diff GitHub lacks and the send's PR text, a fixed six-item checklist,
   no tests, no second round. A pass names the scan and the text it read, `--scan=<thread id>/<message id> --text=<sha256 the brief shows>`,
-  in place of `--sol=`; 103 checks the digest against the send's text under the release lock and keeps those bytes; `--sol=`
+  in place of `--review=`; 103 checks the digest against the send's text under the release lock and keeps those bytes; `--review=`
   is refused for it and `--scan=` for every other repo. A checklist hit on secrets, sign-in, session, token or
   permission code is named in the verdict line and sent to the seat thread. The pass keeps the PR text in
   `release/<name>.text.d/<sha>`; `pr-open` posts exactly that text, `pr-text` posts it to an already open pull
   request, and `pr-edit` and `issue-edit` refuse a title or body for a pull request whose head carries one.
-- `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --sol=<task>
+- `git_hub_needs_ok="name ..."`: every pass names Brandon's yes, `verdict <name> <sha> pass --review=<task>
   --ok=<thread id>/<message id> <line>`; the brief tells the reviewer how to check it: his own words, or a yes the
   record binds to exactly one ask (`YES_BINDING_CLAUSE`, Fable ruling r2, 2026-12-12); no sha needed. The yes is fsynced into
   `release.log` before the push (no log line, no forward), and a pull request branch pass writes
@@ -314,7 +322,7 @@ For a repo whose work lands through pull requests on GitHub (code-d-if/coclient)
   ahead of or diverged from, skips branches already in the default branch, and runs while held (it reviews and
   forwards nothing). Every fetch from GitHub into a hub repo (the mirror, pull request bases, release's
   back-propagation) lands in a throwaway object directory with fsck on; its packs move in only when it succeeds.
-- A pull request verdict names its branch: `verdict <name> <sha> pass --branch=<branch> --sol=<task> --ok=...` or
+- A pull request verdict names its branch: `verdict <name> <sha> pass --branch=<branch> --review=<task> --ok=...` or
   `reject --branch=<branch> <line>`; only that branch's open review at that sha takes it, and a sha with an open pull
   request review is refused without one.
 

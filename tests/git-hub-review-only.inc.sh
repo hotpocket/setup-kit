@@ -94,9 +94,9 @@ assert 'RO5. relay delivers first-release request through existing framing' \
 ro_clear
 # Review only the queued SHA even when main has moved further in the meantime.
 RO_REVIEWED="$RO_SHA"; ro_add src/later; ro_clear
-SSH_ORIGINAL_COMMAND="verdict patches $RO_REVIEWED pass --sol=fixture accepted" ro_cli gate; RO_RC=$?
+SSH_ORIGINAL_COMMAND="verdict patches $RO_REVIEWED pass --review=fixture accepted" ro_cli gate; RO_RC=$?
 assert 'RO6. PASS records exactly reviewed SHA and removes matching queued request' \
-  '(( RO_RC == 0 )) && [[ "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_REVIEWED" && ! -e "$RO_REQUEST" ]] && grep -q "released (reviewed Sol fixture, not pushed)" "$TMP/out"'
+  '(( RO_RC == 0 )) && [[ "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_REVIEWED" && ! -e "$RO_REQUEST" ]] && grep -q "released (reviewed independent review fixture, not pushed)" "$TMP/out"'
 assert 'RO7. review-only PASS never queries upstream, transports Git, or decrypts token' \
   '[[ "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_REVIEWED" ]] && ro_quiet'
 git --git-dir="$RO_CASE/hub/patches.git" config receive.hideRefs refs/released; git --git-dir="$RO_CASE/hub/patches.git" config hub.releasedCutover done
@@ -110,8 +110,8 @@ SSH_ORIGINAL_COMMAND="verdict patches $RO_SHA reject rejected" ro_cli gate; RO_R
 ro_cli release
 assert 'RO9. reject persists without advancing mark or reopening the same SHA' \
   '(( queued && RO_RC == 0 )) && [[ -s "$RO_STATE/release/patches.rejected.d/$RO_SHA" && "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_REVIEWED" && ! -e "$RO_REQUEST" ]] && ro_quiet'
-ro_cli verdict patches "$RO_SHA" pass --sol=fixture fixed
-ro_cli verdict patches "$RO_REVIEWED" pass --sol=fixture stale; RO_RC=$?
+ro_cli verdict patches "$RO_SHA" pass --review=fixture fixed
+ro_cli verdict patches "$RO_REVIEWED" pass --review=fixture stale; RO_RC=$?
 assert 'RO24. late ancestor PASS cannot move an existing release mark backwards' \
   '(( RO_RC != 0 )) && [[ "$(cat "$RO_MARK" 2>/dev/null)" == "$RO_SHA" ]] && ro_quiet'
 ro_cli status
@@ -142,7 +142,7 @@ assert 'RO14. manual forward refuses review-only before reading upstream or cred
   '(( RO_RC != 0 )) && grep -q "review-only" "$TMP/out" && ro_quiet'
 echo git_hub_hold=patches >> "$RO_CONF"
 ro_cli release; release_held="$(cat "$TMP/out")"
-ro_cli verdict patches "$RO_SHA" pass --sol=fixture held; held_rc=$?
+ro_cli verdict patches "$RO_SHA" pass --review=fixture held; held_rc=$?
 ro_cli forward patches main; RO_RC=$?
 assert 'RO15. hold takes precedence for release, PASS, and manual forward' \
   '(( held_rc != 0 && RO_RC != 0 )) && [[ "$release_held" == *"held (git_hub_hold)"* && ! -e "$RO_MARK" && ! -e "$RO_REQUEST" ]] && grep -q "held (git_hub_hold)" "$TMP/out" && ! grep -q "review-only" "$TMP/out" && ro_quiet'

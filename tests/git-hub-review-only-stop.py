@@ -16,7 +16,7 @@ checkpoint = root / 'mark-started'
 checkpoint.unlink(missing_ok=True)
 flag.touch()
 command = ['bash', os.environ['KIT_DIR'] + '/components/git-hub/git-hub', 'gate']
-env = dict(os.environ, SSH_ORIGINAL_COMMAND=f'verdict patches {sha} pass --sol=fixture accepted')
+env = dict(os.environ, SSH_ORIGINAL_COMMAND=f'verdict patches {sha} pass --review=fixture accepted')
 process = subprocess.Popen(command, env=env, start_new_session=True,
                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 try:

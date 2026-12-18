@@ -17,7 +17,7 @@ request = state / 'release/books.request'
 lease = state / 'release/books.lease'
 expected_request = request.read_bytes() if request.exists() else None
 expected_lease = lease.read_bytes() if lease.exists() else None
-original_command = f'verdict books {sha} pass --sol=task-timeout "bounded retry"'
+original_command = f'verdict books {sha} pass --review=task-timeout "bounded retry"'
 command = ['bash', os.environ['KIT_DIR'] + '/components/git-hub/git-hub', 'gate']
 env = dict(os.environ, SSH_ORIGINAL_COMMAND=original_command)
 required = root / 'require-network-env'

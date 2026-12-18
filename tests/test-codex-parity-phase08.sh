@@ -1,5 +1,5 @@
 #!/bin/bash
-# Codex (Sol) gets its skills, MCP servers and hooks from .configs/setup.sh
+# Codex gets its skills, MCP servers and hooks from .configs/setup.sh
 # codex, which derives them from Claude's installed set. Phase 06 runs
 # .configs/setup.sh install BEFORE this phase links Claude's skills, so on a
 # fresh box Codex saw none of them (ai-3090 2026-11-03: Claude 4 skills, Sol 4).

@@ -129,9 +129,9 @@ assert 'CO07. issue-open: POST issues with labels' \
 cg issue-edit '{"number":9,"state":"closed","labels":[],"ok":"'$OK'"}'
 assert 'CO08. issue-edit: PATCH issues/9' \
   '(( CRC == 0 )) && creq "r[0][\"method\"] == \"PATCH\" and r[0][\"path\"] == \"$R/issues/9\" and r[0][\"body\"] == {\"state\": \"closed\", \"labels\": []}"'
-cg status '{"sha":"'$CX'","state":"success","context":"review/sol","description":"Passed","target_url":"https://example.org/r/1","ok":"'$OK'"}'
+cg status '{"sha":"'$CX'","state":"success","context":"review/independent","description":"Passed","target_url":"https://example.org/r/1","ok":"'$OK'"}'
 assert 'CO09. status: reviewed sha, prefixed context -> POST statuses/<sha>' \
-  '(( CRC == 0 )) && creq "r[0][\"path\"] == \"$R/statuses/$CX\" and r[0][\"body\"][\"context\"] == \"review/sol\"" && logged "status context=review/sol state=success sha=$CX"'
+  '(( CRC == 0 )) && creq "r[0][\"path\"] == \"$R/statuses/$CX\" and r[0][\"body\"][\"context\"] == \"review/independent\"" && logged "status context=review/independent state=success sha=$CX"'
 cg project-add '{"content_id":"I_issue9","ok":"'$OK'"}'
 assert 'CO10. project-add: fixed addProjectV2ItemById, project id from config' \
   '(( CRC == 0 )) && cout "o == {\"item_id\": \"PVTI_new\"}" && creq "\"addProjectV2ItemById\" in r[-1][\"body\"][\"query\"] and r[-1][\"body\"][\"variables\"] == {\"p\": \"PVT_project1\", \"c\": \"I_issue9\"}"'
@@ -199,7 +199,7 @@ cg pr-open '{"head":"feature/x","base":"main","title":"t","body":"b","draft":fal
 assert 'CO29. pr-open refused for a base outside git_hub_pr_bases' 'refused "base main is not"'
 cg pr-edit '{"number":7,"base":"main","ok":"'$OK'"}'
 assert 'CO30. pr-edit refused for a base outside git_hub_pr_bases' 'refused "base main is not"'
-cg status '{"sha":"'$CU'","state":"success","context":"review/sol","ok":"'$OK'"}'
+cg status '{"sha":"'$CU'","state":"success","context":"review/independent","ok":"'$OK'"}'
 assert 'CO31. status refused at an unreviewed sha' 'refused "no reviewed pass"'
 cg status '{"sha":"'$CX'","state":"success","context":"ci/build","ok":"'$OK'"}'
 assert 'CO32. status refused for a context without git_hub_status_prefix' 'refused "git_hub_status_prefix"'

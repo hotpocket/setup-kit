@@ -166,8 +166,8 @@ ctouch src/one.py; sha=$(git -C "$GIT_HOME/books" rev-parse HEAD)
 ccli release
 assert 'S15. gate release writes atomic request, gate lease, no t3x' \
   '[[ "$(head -1 "$RS/books.request")" == "books main $newer $sha" && "$(cut -d" " -f3 "$RS/books.lease")" == gate && ! -e "$TMP/relay.calls" ]]'
-assert 'S16. gate brief names remote clone, verdict, base gate and mandatory Sol' \
-  'grep -q "git-hub-gate:books.git" "$RS/books.request" && grep -q "ssh git-hub-gate verdict books $sha" "$RS/books.request" && grep -q "as defined at ${newer:0:9}" "$RS/books.request" && grep -q "reasoning high" "$RS/books.request" && grep -q "Every release gets Sol" "$RS/books.request"'
+assert 'S16. gate brief names remote clone, verdict, base gate and the mandatory Astra 6.3 review, no other model' \
+  'grep -q "git-hub-gate:books.git" "$RS/books.request" && grep -q "ssh git-hub-gate verdict books $sha" "$RS/books.request" && grep -q "as defined at ${newer:0:9}" "$RS/books.request" && grep -q "reasoning high" "$RS/books.request" && grep -q "Every release gets an independent Astra 6.3 review" "$RS/books.request" && ! grep -q "gpt-6.1-sol" "$RS/books.request"'
 # Make owner_alive report dead if called; gate leases still wait for expiry.
 echo git_hub_review_grace_secs=0 >> "$CONF"; oldlease=$(cat "$RS/books.lease")
 env PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SL" \
@@ -180,11 +180,12 @@ assert 'S19. gate pending serves open request with separator' 'grep -q "^=== boo
 bad_n=0
 for bad in '' 'pending extra' 'pending;' 'pending $(id)' 'git-receive-pack '\''books.git'\''' \
   'git-upload-pack '\''../books.git'\''' 'git-upload-pack '\''unknown.git'\''' 'git-upload-pack '\''books.git'\'' extra' \
-  'git-upload-archive '\''books.git'\''' 'sh' 'verdict books bad pass --sol=x ok' \
-  "verdict unknown $sha reject no" "verdict books $sha pass --sol=\$(id) yes" \
-  "verdict books $sha pass --sol=x;id yes" "verdict ../books $sha reject no" \
-  "verdict books $sha pass --sol=x" "verdict books $sha reject" $'pending\nwhoami' \
-  "verdict books $sha pass --sol=x 'unclosed"; do
+  'git-upload-archive '\''books.git'\''' 'sh' 'verdict books bad pass --review=x ok' \
+  "verdict unknown $sha reject no" "verdict books $sha pass --review=\$(id) yes" \
+  "verdict books $sha pass --review=x;id yes" "verdict ../books $sha reject no" \
+  "verdict books $sha pass --review=x" "verdict books $sha reject" $'pending\nwhoami' \
+  "verdict books $sha pass --review=x 'unclosed" "verdict books $sha pass --sol=task-42 'checked exactly this range'" \
+  "verdict books $sha pass --review=task-42 --sol=old 'checked'" "verdict books $sha pass --review=task-42 --ok=t/m --review=x 'checked'"; do
   gate "$bad"; rc=$?
   assert "S20.$((++bad_n)). forbidden gate input [$bad]" '(( rc == 2 )) && [[ "$(wc -l < "$TMP/out")" == 1 ]] && grep -q refused "$TMP/out"'
 done
@@ -193,7 +194,7 @@ env PATH="$BIN:/usr/bin:/bin" HOME="$HH" HOST_CONF="$CONF" KIT_LOG_DIR="$SL" \
   git clone -q git-hub-gate:books.git "$SL/fetched" > "$TMP/out" 2>&1; rc=$?
 assert 'S21. gate serves known repo through upload-pack' '(( rc == 0 )) && [[ "$(git -C "$SL/fetched" rev-parse HEAD)" == "$sha" ]]'
 ctouch src/two.py; tip=$(git -C "$GIT_HOME/books" rev-parse HEAD)
-gate "verdict books $sha pass --sol=task-42 'checked exactly this range'"; rc=$?
+gate "verdict books $sha pass --review=task-42 'checked exactly this range'"; rc=$?
 assert 'S22. gate verdict forwards exactly reviewed sha and clears its request' \
   '(( rc == 0 )) && [[ "$(git --git-dir="$GH/acme/books.git" rev-parse main)" == "$sha" && ! -e "$RS/books.request" && ! -e "$RS/books.lease" ]]'
 ccli release; gate "verdict books $tip reject 'failed gate'"; rc=$?
@@ -289,7 +290,7 @@ assert 'S46. relay remembers and forgets configured hidden repo names' '[[ "$hid
 # R2: issue identity survives relay dedupe, and two unattended review expiries
 # stop re-offering until main moves. Freeze the clock to exercise same-tick retries.
 echo git_hub_repos=acme/books >> "$CONF"
-gate "verdict books $latest pass --sol=task-r2-setup 'advance retry fixture'"
+gate "verdict books $latest pass --review=task-r2-setup 'advance retry fixture'"
 git -C "$GIT_HOME/books" reset -q --hard "$latest"
 ctouch src/reoffer.py; reoffer_sha=$(git -C "$GIT_HOME/books" rev-parse HEAD)
 date +%s > "$TMP/date-epoch"
@@ -336,7 +337,7 @@ assert 'S52. second expiry records stuck, drops request and excludes it from pen
 ccli release; ccli release; ccli relay
 assert 'S53. stuck sha is not re-offered or logged repeatedly' \
   '[[ ! -e "$RS/books.request" && "$(grep -c "books.*review ended twice without a verdict via gate -- needs a human" "$RLOG")" == 1 && "$(grep -c "^Release review: books " "$TMP/relay.calls")" == "$((offers_before + 2))" ]]'
-gate "verdict books $reoffer_sha pass --sol=task-r2 'late completed review'"; rc=$?
+gate "verdict books $reoffer_sha pass --review=task-r2 'late completed review'"; rc=$?
 assert 'S54. verdict for a stuck sha still forwards it and clears stuck and lease' \
   '(( rc == 0 )) && [[ "$(git --git-dir="$GH/acme/books.git" rev-parse main)" == "$reoffer_sha" && ! -e "$RS/books.stuck" && ! -e "$RS/books.lease" ]]'
 # Moving main also escapes stuck, resetting the attempt count for the new sha.
@@ -358,7 +359,7 @@ assert 'S56. reject for a stuck sha records rejection and clears stuck' \
 # R3-1: an external forward satisfies the old review independently of its lease.
 # Reset only fixture state at scenario boundaries so one failed cleanup cannot
 # contaminate the next graph. The assertions use release/pending/relay entry points.
-gate "verdict books $after_move pass --sol=task-r3-setup 'advance withdrawal fixture'"
+gate "verdict books $after_move pass --review=task-r3-setup 'advance withdrawal fixture'"
 ctouch src/withdraw-equal.py; withdrawn_sha=$(git -C "$GIT_HOME/books" rev-parse HEAD)
 ccli release; gate pending; cp "$TMP/out" "$TMP/pending"; ccli relay
 withdraw_was_open=$(grep -c "^=== books $withdrawn_sha " "$TMP/pending")
@@ -466,7 +467,7 @@ echo git_hub_review_via=gate >> "$CONF"
 touch "$TMP/require-network-env"
 ctouch src/network-verdict.py; network_sha=$(git -C "$GIT_HOME/books" rev-parse HEAD)
 ccli release; before_deadlines=$(net_deadlines)
-gate "verdict books $network_sha pass --sol=task-net 'network contract'"; rc=$?
+gate "verdict books $network_sha pass --review=task-net 'network contract'"; rc=$?
 assert 'S64. gate verdict uses noninteractive transport and a server wall-clock deadline' \
   '(( rc == 0 )) && [[ "$(net_deadlines)" -gt "$before_deadlines" ]]'
 assert 'S90. with uutils timeout and GNU gnutimeout both present (Ubuntu 26.04), the deadline is GNU'"'"'s (it kills the whole process group)' \
